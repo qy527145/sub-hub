@@ -85,7 +85,7 @@ func ApplyFilters(nodes []Node, opts FilterOptions) ([]Node, error) {
 		if opts.Prefix != "" {
 			n.Name = opts.Prefix + n.Name
 		}
-		if opts.Dedupe {
+		if opts.Dedupe && !n.Info {
 			key := n.DedupeKey()
 			if seen[key] {
 				continue

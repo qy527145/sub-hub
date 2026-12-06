@@ -347,6 +347,46 @@ func TestURIFragmentRename(t *testing.T) {
 	}
 }
 
+func TestURIFragmentKeepsSpaces(t *testing.T) {
+	n := Node{Type: "trojan", Name: "HK 01", Server: "1.2.3.4", Port: 443, Password: "pass"}
+	uri := n.URI()
+	if !strings.Contains(uri, "#HK%2001") {
+		t.Fatalf("space was not encoded as %%20: %s", uri)
+	}
+	if strings.Contains(uri, "HK+01") {
+		t.Fatalf("space was encoded as plus: %s", uri)
+	}
+	if got := replaceURIFragment("ss://abc@1.2.3.4:8388#Old", "HK 01"); !strings.HasSuffix(got, "#HK%2001") {
+		t.Fatalf("renamed fragment lost the space: %s", got)
+	}
+}
+
+func TestDedupeKeepsInfoNodes(t *testing.T) {
+	base := Node{Type: "ss", Server: "1.2.3.4", Port: 8388, Cipher: "aes-128-gcm", Password: "p"}
+	real := base
+	real.Name = "real-1"
+	dup := base
+	dup.Name = "real-dup"
+	quota := base
+	quota.Name = "剩余流量：1.00 GB"
+	quota.Info = true
+	expiry := base
+	expiry.Name = "套餐到期：长期有效"
+	expiry.Info = true
+
+	out, err := ApplyFilters([]Node{real, dup, quota, expiry}, FilterOptions{Dedupe: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 3 {
+		t.Fatalf("info nodes were deduped away: %+v", out)
+	}
+	names := []string{out[0].Name, out[1].Name, out[2].Name}
+	if !strings.Contains(strings.Join(names, "|"), "剩余流量") || !strings.Contains(strings.Join(names, "|"), "套餐到期") {
+		t.Fatalf("missing info nodes: %v", names)
+	}
+}
+
 func TestUniqueNames(t *testing.T) {
 	nodes := []Node{
 		{Type: "ss", Name: "same", Server: "1.1.1.1", Port: 1, Cipher: "aes-128-gcm", Password: "a"},

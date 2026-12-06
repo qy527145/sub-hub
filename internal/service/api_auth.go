@@ -727,7 +727,10 @@ func parseAPIQuota(raw []byte) *store.APIQuota {
 	if t, ok := findTime(root, "expires_at", "expired_at", "expiry", "expire_at", "expiration"); ok {
 		q.ExpiresAt = &t
 	}
-	if q.Plan == "" && q.QuotaBytes == 0 && q.UsedBytes == 0 && q.RemainingBytes == 0 && q.ExpiresAt == nil {
+	if t, ok := findTime(root, "reset_at", "next_reset_at", "traffic_reset_at", "reset_time", "next_reset_time"); ok {
+		q.ResetAt = &t
+	}
+	if q.Plan == "" && q.QuotaBytes == 0 && q.UsedBytes == 0 && q.RemainingBytes == 0 && q.ExpiresAt == nil && q.ResetAt == nil {
 		return nil
 	}
 	return q

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"subhub/internal/secretbox"
 	"subhub/internal/store"
@@ -135,9 +136,10 @@ func (f *fakeAPI) handler() http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		reset := time.Now().Add(11 * 24 * time.Hour).UTC().Format(time.RFC3339)
 		writeFakeJSON(w, map[string]any{"data": map[string]any{
 			"plan_name": "Pro", "quota_bytes": 1000, "remaining_bytes": 900,
-			"used_bytes": 100, "expires_at": "2030-01-01T00:00:00Z",
+			"used_bytes": 100, "expires_at": "2030-01-01T00:00:00Z", "reset_at": reset,
 		}})
 	})
 	return mux
@@ -211,7 +213,7 @@ func TestAPIAuthLoginRefreshConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if up.APIStatus.Quota == nil || up.APIStatus.Quota.Plan != "Pro" || up.APIStatus.Quota.RemainingBytes != 900 {
+	if up.APIStatus.Quota == nil || up.APIStatus.Quota.Plan != "Pro" || up.APIStatus.Quota.RemainingBytes != 900 || up.APIStatus.Quota.ResetAt == nil {
 		t.Fatalf("quota not parsed: %+v", up.APIStatus)
 	}
 	if up.APIStatus.EmailMasked != "us***@example.com" {
@@ -228,16 +230,28 @@ func TestAPIAuthLoginRefreshConfig(t *testing.T) {
 		t.Fatalf("token state not persisted: %+v", sec)
 	}
 
-	// The profile build prepends a display-only quota node cloned from the
-	// first real node.
+	// The profile build prepends display-only quota, reset and expiry nodes
+	// cloned from the first real node.
 	build, err := svc.BuildProfile(context.Background(), &store.Profile{
 		Name: "quota", UpstreamIDs: []int64{id}, Dedupe: true, Target: "clash", Enabled: true,
 	}, "clash", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(build.Nodes) != 2 || !build.Nodes[0].Info || !strings.Contains(build.Nodes[0].Name, "剩余流量") {
-		t.Fatalf("quota info node missing: %+v", build.Nodes)
+	if len(build.Nodes) != 4 {
+		t.Fatalf("unexpected node count: %+v", build.Nodes)
+	}
+	if !build.Nodes[0].Info || !strings.HasPrefix(build.Nodes[0].Name, "API Airport · 剩余流量") {
+		t.Fatalf("quota info node missing or not prefixed: %+v", build.Nodes[0])
+	}
+	if !build.Nodes[1].Info || !strings.HasPrefix(build.Nodes[1].Name, "API Airport · 距离下次重置剩余：") {
+		t.Fatalf("reset info node missing: %+v", build.Nodes[1])
+	}
+	if !build.Nodes[2].Info || build.Nodes[2].Name != "API Airport · 套餐到期：2030-01-01" {
+		t.Fatalf("expiry info node missing: %+v", build.Nodes[2])
+	}
+	if build.Nodes[3].Info {
+		t.Fatalf("real node was marked as info: %+v", build.Nodes[3])
 	}
 	if !strings.Contains(string(build.Content), "剩余流量") {
 		t.Fatalf("quota info node not rendered: %s", build.Content)

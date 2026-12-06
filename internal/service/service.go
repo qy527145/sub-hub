@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -419,6 +420,11 @@ func (s *Service) BuildProfile(ctx context.Context, p *store.Profile, requestedT
 		for i := range cached {
 			cached[i].UpstreamID = u.ID
 			cached[i].UpstreamName = u.Name
+			// Mark provider-supplied display nodes before filters/prefixes run,
+			// so a profile-level prefix cannot hide them from detection.
+			if isInfoNodeName(cached[i].Name) {
+				cached[i].Info = true
+			}
 			nodes = append(nodes, cached[i])
 		}
 		if u.LastError != "" {
@@ -497,42 +503,130 @@ func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 
-// addQuotaInfoNodes prepends a display-only proxy carrying the remaining quota
-// reported by an API-backed upstream. It clones the first surviving node so
-// every client format can represent it without inventing credentials.
+// addQuotaInfoNodes normalizes display-only quota/expiry nodes and generates
+// the ones an API-backed upstream does not ship itself: remaining traffic, days
+// until the next reset, and plan expiry. Provider-supplied info nodes (KTM and
+// friends) are marked Info so they stay out of auto-select groups, and every
+// such node is prefixed with its upstream name to keep subscriptions distinct.
 func addQuotaInfoNodes(nodes []subscription.Node, upstreams []store.Upstream) []subscription.Node {
+	changed := false
+	for i := range nodes {
+		if prefixUpstreamInfoNode(&nodes[i]) {
+			changed = true
+		}
+	}
+
 	firstByUpstream := map[int64]subscription.Node{}
+	present := map[int64]map[infoNodeKind]bool{}
 	for _, n := range nodes {
+		if n.Info {
+			if kind := infoNodeKindOf(n.Name); kind != 0 {
+				if present[n.UpstreamID] == nil {
+					present[n.UpstreamID] = map[infoNodeKind]bool{}
+				}
+				present[n.UpstreamID][kind] = true
+			}
+			continue
+		}
 		if _, ok := firstByUpstream[n.UpstreamID]; !ok {
 			firstByUpstream[n.UpstreamID] = n
 		}
 	}
-	var infos []subscription.Node
+
+	var generated []subscription.Node
 	for _, u := range upstreams {
 		if !u.APIConfig.QuotaInfoNode && u.APIConfig.Preset != "okyun" {
 			continue
 		}
-		remaining, ok := quotaRemaining(u.APIStatus.Quota)
-		if !ok {
-			continue
-		}
+		q := u.APIStatus.Quota
 		template, ok := firstByUpstream[u.ID]
-		if !ok {
+		if q == nil || !ok {
 			continue
 		}
-		info := template
-		info.Name = "剩余流量：" + formatInfoBytes(remaining)
-		info.Info = true
-		infos = append(infos, info)
+		add := func(kind infoNodeKind, name string) {
+			if present[u.ID][kind] {
+				return
+			}
+			n := template
+			n.Name = name
+			n.Info = true
+			generated = append(generated, n)
+			if present[u.ID] == nil {
+				present[u.ID] = map[infoNodeKind]bool{}
+			}
+			present[u.ID][kind] = true
+		}
+		if remaining, ok := quotaRemaining(q); ok {
+			add(infoTraffic, u.Name+" · 剩余流量："+formatInfoBytes(remaining))
+		}
+		if q.ResetAt != nil {
+			add(infoReset, fmt.Sprintf("%s · 距离下次重置剩余：%d天", u.Name, daysUntil(*q.ResetAt)))
+		}
+		if q.ExpiresAt != nil {
+			add(infoExpiry, u.Name+" · 套餐到期："+q.ExpiresAt.UTC().Format("2006-01-02"))
+		}
 	}
-	if len(infos) == 0 {
+
+	if len(generated) == 0 && !changed {
 		return nodes
 	}
-	out := make([]subscription.Node, 0, len(infos)+len(nodes))
-	out = append(out, infos...)
-	out = append(out, nodes...)
+	out := make([]subscription.Node, 0, len(generated)+len(nodes))
+	out = append(out, generated...)
+	for _, n := range nodes {
+		if n.Info {
+			out = append(out, n)
+		}
+	}
+	for _, n := range nodes {
+		if !n.Info {
+			out = append(out, n)
+		}
+	}
 	subscription.EnsureUniqueNames(out)
 	return out
+}
+
+type infoNodeKind int
+
+const (
+	infoTraffic infoNodeKind = iota + 1
+	infoReset
+	infoExpiry
+)
+
+func infoNodeKindOf(name string) infoNodeKind {
+	name = strings.TrimSpace(name)
+	switch {
+	case strings.HasPrefix(name, "剩余流量"):
+		return infoTraffic
+	case strings.HasPrefix(name, "距离下次重置"), strings.HasPrefix(name, "重置时间"), strings.HasPrefix(name, "流量重置"):
+		return infoReset
+	case strings.HasPrefix(name, "套餐到期"), strings.HasPrefix(name, "到期时间"):
+		return infoExpiry
+	}
+	return 0
+}
+
+func isInfoNodeName(name string) bool { return infoNodeKindOf(name) != 0 }
+
+func prefixUpstreamInfoNode(n *subscription.Node) bool {
+	if !n.Info && !isInfoNodeName(n.Name) {
+		return false
+	}
+	n.Info = true
+	name := strings.TrimSpace(n.Name)
+	if n.UpstreamName != "" && !strings.HasPrefix(name, n.UpstreamName+" · ") {
+		n.Name = n.UpstreamName + " · " + name
+	}
+	return true
+}
+
+func daysUntil(t time.Time) int {
+	d := time.Until(t)
+	if d <= 0 {
+		return 0
+	}
+	return int(math.Ceil(d.Hours() / 24))
 }
 
 func quotaRemaining(q *store.APIQuota) (int64, bool) {

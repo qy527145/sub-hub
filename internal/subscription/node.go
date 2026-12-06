@@ -182,15 +182,22 @@ func (n Node) URI() string {
 	}
 }
 
+// escapeName percent-encodes a node name for a URI fragment. QueryEscape is
+// used for its full escaping table, but spaces must be %20 rather than "+":
+// many clients treat the fragment literally and display the plus sign.
+func escapeName(name string) string {
+	return strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+}
+
 func (n Node) fragment() string {
-	return url.QueryEscape(n.Name)
+	return escapeName(n.Name)
 }
 
 func replaceURIFragment(raw, name string) string {
 	if i := strings.LastIndex(raw, "#"); i >= 0 {
 		raw = raw[:i]
 	}
-	return raw + "#" + url.QueryEscape(name)
+	return raw + "#" + escapeName(name)
 }
 
 func hostPort(n Node) string {

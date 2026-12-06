@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -83,9 +84,7 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 			status = http.StatusForbidden
 		}
 	}
-	if rec != nil {
-		s.setSubscriptionHeaders(w, r, profile, rec)
-	}
+	s.setSubscriptionHeaders(w, r, profile, rec)
 	if status != http.StatusOK {
 		s.logAccess(rec, profile, r, "blocked", status, 0)
 		if wantsInfoPage(r) {
@@ -137,7 +136,6 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 	} else {
 		s.store.RecordOwnerAccess(profile.ID)
 	}
-	s.setSubscriptionHeaders(w, r, profile, rec)
 	w.Header().Set("Content-Type", result.ContentType)
 	w.Header().Set("Content-Disposition", contentDisposition(result.Filename))
 	w.Header().Set("Profile-Update-Interval", s.store.GetSetting("sub_update_interval", "24"))
@@ -151,6 +149,11 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 
 func (s *Server) setSubscriptionHeaders(w http.ResponseWriter, r *http.Request, profile *store.Profile, rec *store.Recipient) {
 	w.Header().Set("Profile-Web-Page-Url", s.subURL(r, tokenFor(profile, rec))+"?view=info")
+	if profile != nil {
+		if title := profileTitle(profile.Name); title != "" {
+			w.Header().Set("Profile-Title", title)
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	if rec != nil {
 		total := rec.QuotaBytes
@@ -163,6 +166,21 @@ func (s *Server) setSubscriptionHeaders(w http.ResponseWriter, r *http.Request, 
 		}
 		w.Header().Set("Subscription-Userinfo", info)
 	}
+}
+
+// profileTitle renders the subscription name for clients. Non-ASCII names use
+// the conventional "base64:" prefix so Chinese names survive header encoding.
+func profileTitle(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	for _, r := range name {
+		if r > 127 {
+			return "base64:" + base64.StdEncoding.EncodeToString([]byte(name))
+		}
+	}
+	return name
 }
 
 func tokenFor(profile *store.Profile, rec *store.Recipient) string {

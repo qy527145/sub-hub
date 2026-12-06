@@ -57,6 +57,7 @@ type APIQuota struct {
 	RemainingBytes int64      `json:"remaining_bytes,omitempty"`
 	UsedBytes      int64      `json:"used_bytes,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	ResetAt        *time.Time `json:"reset_at,omitempty"`
 	CheckedAt      *time.Time `json:"checked_at,omitempty"`
 	RemainingKnown bool       `json:"remaining_known,omitempty"`
 }

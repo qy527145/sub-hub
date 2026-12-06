@@ -206,6 +206,9 @@ func TestEndToEndSubscriptionAndQuota(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(string(body), "proxy-groups:") {
 		t.Fatalf("owner sub: %d %s", resp.StatusCode, body)
 	}
+	if got := resp.Header.Get("Profile-Title"); got != "Self Use" {
+		t.Fatalf("unexpected profile title: %q", got)
+	}
 
 	// Recipient with a 1 KB quota
 	expires := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
@@ -231,6 +234,9 @@ func TestEndToEndSubscriptionAndQuota(t *testing.T) {
 	}
 	if got := resp.Header.Get("Subscription-Userinfo"); !strings.Contains(got, "total=1000") {
 		t.Fatalf("missing userinfo header: %q", got)
+	}
+	if got := resp.Header.Get("Profile-Title"); got != "Self Use" {
+		t.Fatalf("unexpected profile title for recipient: %q", got)
 	}
 
 	// Report traffic, exceeding the quota
