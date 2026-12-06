@@ -21,6 +21,29 @@ SubHub 以单文件 + supervisor 运行，只监听 `127.0.0.1:18080`；nginx �
 
 运行用户为系统用户 `subhub`（`/usr/sbin/nologin`），supervisor 里 `umask=0077`。
 
+## 出站网络（WARP）
+
+这台 GCP 装了 `wg-quick@warp`，默认出站走 Cloudflare WARP。部分上游（例如
+OK 云）的 WAF 会直接 403 掉 WARP / 云厂商出口，而且 Go 默认优先连 IPv6，
+IPv6 默认路由同样走 WARP，会在 TLS 握手阶段被拒。
+
+`subhub-warp-bypass` 给 uid 999（`subhub`）加两条策略路由：
+
+- `ip rule add uidrange 999-999 lookup main priority 32750`：IPv4 走 GCP 原生出口
+- `ip -6 rule add uidrange 999-999 unreachable priority 32750`：IPv6 直接不可达，
+  让 Go 回退到 IPv4
+
+安装：
+
+```bash
+scp deploy/subhub-warp-bypass.service gcp:/etc/systemd/system/
+ssh gcp 'systemctl daemon-reload && systemctl enable --now subhub-warp-bypass.service'
+```
+
+OK 云 API 必须用适配器默认的 `https://live.xn--fiqs8s96v5tnx40a.net/ur/ok`。
+`okyun1.com` / `okyun2.com` 是官网域名，`/ur/ok` 路径对 curl 和 Go 客户端都返回
+`403 Forbidden By WAF`，不要填进上游配置。
+
 ## 首次部署 / 更新
 
 本地构建（前端 + Linux 二进制）：
