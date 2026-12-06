@@ -1,0 +1,442 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"subhub/internal/store"
+	"subhub/internal/subscription"
+)
+
+type Service struct {
+	store    *store.Store
+	registry *subscription.Registry
+
+	locksMu sync.Mutex
+	locks   map[int64]*sync.Mutex
+}
+
+func New(st *store.Store) *Service {
+	return &Service{
+		store:    st,
+		registry: subscription.NewRegistry(),
+		locks:    map[int64]*sync.Mutex{},
+	}
+}
+
+func (s *Service) Registry() *subscription.Registry { return s.registry }
+
+func (s *Service) lockUpstream(id int64) func() {
+	s.locksMu.Lock()
+	m, ok := s.locks[id]
+	if !ok {
+		m = &sync.Mutex{}
+		s.locks[id] = m
+	}
+	s.locksMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+type RefreshResult struct {
+	Upstream    *store.Upstream     `json:"upstream"`
+	Nodes       []subscription.Node `json:"nodes"`
+	Format      string              `json:"format"`
+	Status      int                 `json:"status"`
+	NotModified bool                `json:"not_modified"`
+	Error       string              `json:"error,omitempty"`
+}
+
+func (s *Service) RefreshUpstream(ctx context.Context, id int64) (*RefreshResult, error) {
+	unlock := s.lockUpstream(id)
+	defer unlock()
+
+	u, err := s.store.GetUpstream(id)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.refresh(ctx, u)
+	if err != nil {
+		fetchedAt := time.Now()
+		status := 0
+		if res != nil {
+			status = res.Status
+		}
+		_ = s.store.SaveUpstreamError(id, err.Error(), status, fetchedAt)
+		if res == nil {
+			res = &RefreshResult{Upstream: u}
+		}
+		res.Error = err.Error()
+		return res, err
+	}
+	updated, _ := s.store.GetUpstream(id)
+	if updated != nil {
+		res.Upstream = updated
+	}
+	return res, nil
+}
+
+func (s *Service) refresh(ctx context.Context, u *store.Upstream) (*RefreshResult, error) {
+	if !u.Enabled {
+		return nil, fmt.Errorf("upstream is disabled")
+	}
+	timeout := s.settingInt("upstream_timeout", 20)
+	proxyURL := u.ProxyURL
+	if proxyURL == "" {
+		proxyURL = s.store.GetSetting("http_proxy", "")
+	}
+	ua := u.UserAgent
+	if ua == "" {
+		ua = s.store.GetSetting("default_user_agent", "subhub/0.1")
+	}
+	headers := map[string]string{}
+	for k, v := range u.Headers {
+		headers[k] = v
+	}
+	if _, ok := headers["User-Agent"]; !ok {
+		headers["User-Agent"] = ua
+	}
+
+	adapterScript := ""
+	if u.AdapterID != nil {
+		a, err := s.store.GetAdapter(*u.AdapterID)
+		if err != nil {
+			return nil, fmt.Errorf("load adapter: %w", err)
+		}
+		if !a.Enabled {
+			return nil, fmt.Errorf("adapter %q is disabled", a.Name)
+		}
+		adapterScript = a.Script
+	}
+	format := u.Format
+	if adapterScript != "" && (format == "" || format == "auto" || format == "custom" || format == "js") {
+		format = "custom"
+	}
+	if format == "custom" && adapterScript == "" {
+		return nil, fmt.Errorf("format is custom but no adapter is selected")
+	}
+
+	result := &RefreshResult{Upstream: u}
+	var body []byte
+	var contentType string
+	var status int
+	var etag, lastMod string
+	fetchedAt := time.Now()
+
+	if u.Source == "content" {
+		body = []byte(u.Content)
+		contentType = "text/plain"
+		status = 200
+	} else {
+		client, err := subscription.NewHTTPClient(time.Duration(timeout)*time.Second, proxyURL, u.Insecure)
+		if err != nil {
+			return result, err
+		}
+		urls := append([]string{u.URL}, u.FallbackURLs...)
+		var primaryResp *subscription.FetchResponse
+		var fetchErrs []string
+		for i, rawURL := range urls {
+			rawURL = strings.TrimSpace(rawURL)
+			if rawURL == "" {
+				continue
+			}
+			useConditional := i == 0
+			var condETag, condMod string
+			if useConditional {
+				condETag, condMod = u.CacheETag, u.CacheLastMod
+			}
+			resp, err := subscription.Fetch(client, rawURL, headers, condETag, condMod)
+			if err != nil {
+				fetchErrs = append(fetchErrs, fmt.Sprintf("%s: %v", rawURL, err))
+				if resp != nil {
+					status = resp.Status
+				}
+				continue
+			}
+			primaryResp = resp
+			status = resp.Status
+			if useConditional && resp.Status == 304 {
+				_ = s.store.SaveUpstreamNotModified(u.ID, status, fetchedAt)
+				result.NotModified = true
+				result.Status = status
+				return result, nil
+			}
+			body = resp.Body
+			contentType = resp.ContentType
+			if useConditional {
+				etag, lastMod = resp.ETag, resp.LastMod
+			}
+			break
+		}
+		if primaryResp == nil || len(body) == 0 {
+			if len(fetchErrs) == 0 {
+				fetchErrs = append(fetchErrs, "no upstream URL configured")
+			}
+			return result, fmt.Errorf("fetch failed: %s", strings.Join(fetchErrs, " | "))
+		}
+	}
+
+	nodes, detected, err := s.registry.Parse(format, adapterScript, subscription.ParseInput{
+		Body:        body,
+		ContentType: contentType,
+		URL:         u.URL,
+		Headers:     headers,
+	})
+	if err != nil {
+		result.Status = status
+		return result, fmt.Errorf("parse failed: %w", err)
+	}
+	nodesJSON, _ := jsonMarshal(nodes)
+	if err := s.store.SaveUpstreamCache(u.ID, string(body), contentType, etag, lastMod,
+		string(nodesJSON), len(nodes), detected, status, fetchedAt); err != nil {
+		return result, err
+	}
+	result.Nodes = nodes
+	result.Format = detected
+	result.Status = status
+	return result, nil
+}
+
+// TestUpstream fetches and parses without touching the database copy.
+func (s *Service) TestUpstream(ctx context.Context, in TestInput) (*TestResult, error) {
+	format := in.Format
+	if format == "" {
+		format = "auto"
+	}
+	adapterScript := in.AdapterScript
+	if in.AdapterID != nil && *in.AdapterID > 0 {
+		a, err := s.store.GetAdapter(*in.AdapterID)
+		if err != nil {
+			return nil, fmt.Errorf("load adapter: %w", err)
+		}
+		adapterScript = a.Script
+	}
+	if adapterScript != "" && (format == "auto" || format == "custom" || format == "js") {
+		format = "custom"
+	}
+	if format == "custom" && adapterScript == "" {
+		return nil, fmt.Errorf("custom format requires an adapter")
+	}
+	timeout := s.settingInt("upstream_timeout", 20)
+	proxyURL := in.ProxyURL
+	if proxyURL == "" {
+		proxyURL = s.store.GetSetting("http_proxy", "")
+	}
+	ua := in.UserAgent
+	if ua == "" {
+		ua = s.store.GetSetting("default_user_agent", "subhub/0.1")
+	}
+	headers := map[string]string{}
+	for k, v := range in.Headers {
+		headers[k] = v
+	}
+	if _, ok := headers["User-Agent"]; !ok {
+		headers["User-Agent"] = ua
+	}
+	body := []byte(in.Content)
+	contentType := "text/plain"
+	status := 200
+	if in.Source != "content" {
+		urls := append([]string{in.URL}, in.FallbackURLs...)
+		client, err := subscription.NewHTTPClient(time.Duration(timeout)*time.Second, proxyURL, in.Insecure)
+		if err != nil {
+			return nil, err
+		}
+		var errs []string
+		var ok bool
+		for _, rawURL := range urls {
+			rawURL = strings.TrimSpace(rawURL)
+			if rawURL == "" {
+				continue
+			}
+			resp, err := subscription.Fetch(client, rawURL, headers, "", "")
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", rawURL, err))
+				continue
+			}
+			body = resp.Body
+			contentType = resp.ContentType
+			status = resp.Status
+			ok = true
+			break
+		}
+		if !ok {
+			if len(errs) == 0 {
+				errs = append(errs, "no upstream URL configured")
+			}
+			return nil, fmt.Errorf("fetch failed: %s", strings.Join(errs, " | "))
+		}
+	}
+	nodes, detected, err := s.registry.Parse(format, adapterScript, subscription.ParseInput{
+		Body: body, ContentType: contentType, URL: in.URL, Headers: headers,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &TestResult{Nodes: nodes, Format: detected, Status: status, Bytes: len(body)}, nil
+}
+
+type TestInput struct {
+	Source        string            `json:"source"`
+	URL           string            `json:"url"`
+	FallbackURLs  []string          `json:"fallback_urls"`
+	Content       string            `json:"content"`
+	Format        string            `json:"format"`
+	AdapterID     *int64            `json:"adapter_id"`
+	AdapterScript string            `json:"adapter_script"`
+	UserAgent     string            `json:"user_agent"`
+	Headers       map[string]string `json:"headers"`
+	ProxyURL      string            `json:"proxy_url"`
+	Insecure      bool              `json:"insecure"`
+}
+
+type TestResult struct {
+	Nodes  []subscription.Node `json:"nodes"`
+	Format string              `json:"format"`
+	Status int                 `json:"status"`
+	Bytes  int                 `json:"bytes"`
+}
+
+type BuildResult struct {
+	Nodes       []subscription.Node `json:"nodes"`
+	Content     []byte              `json:"-"`
+	ContentType string              `json:"content_type"`
+	Extension   string              `json:"extension"`
+	Target      string              `json:"target"`
+	Filename    string              `json:"filename"`
+	Warnings    []string            `json:"warnings"`
+	Upstreams   int                 `json:"upstreams"`
+	NodeCount   int                 `json:"node_count"`
+}
+
+func (s *Service) BuildProfile(ctx context.Context, p *store.Profile, requestedTarget, userAgent string) (*BuildResult, error) {
+	all, err := s.store.ListUpstreams()
+	if err != nil {
+		return nil, err
+	}
+	var warnings []string
+	var nodes []subscription.Node
+	used := 0
+	explicit := len(p.UpstreamIDs) > 0
+	ordered := all
+	if explicit {
+		byID := make(map[int64]store.Upstream, len(all))
+		for _, u := range all {
+			byID[u.ID] = u
+		}
+		ordered = make([]store.Upstream, 0, len(p.UpstreamIDs))
+		seen := map[int64]bool{}
+		for _, id := range p.UpstreamIDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			u, ok := byID[id]
+			if !ok {
+				warnings = append(warnings, fmt.Sprintf("订阅组引用的上游 #%d 已不存在", id))
+				continue
+			}
+			ordered = append(ordered, u)
+		}
+	}
+	for _, u := range ordered {
+		if !u.Enabled {
+			if explicit {
+				warnings = append(warnings, fmt.Sprintf("上游 %q 已停用，已跳过", u.Name))
+			}
+			continue
+		}
+		used++
+		if strings.TrimSpace(u.CacheNodes) == "" || u.CacheNodes == "[]" {
+			warnings = append(warnings, fmt.Sprintf("上游 %q 还没有缓存节点，请先刷新", u.Name))
+			continue
+		}
+		var cached []subscription.Node
+		if err := jsonUnmarshal([]byte(u.CacheNodes), &cached); err != nil {
+			warnings = append(warnings, fmt.Sprintf("上游 %q 的节点缓存损坏: %v", u.Name, err))
+			continue
+		}
+		for i := range cached {
+			cached[i].UpstreamID = u.ID
+			cached[i].UpstreamName = u.Name
+			nodes = append(nodes, cached[i])
+		}
+		if u.LastError != "" {
+			warnings = append(warnings, fmt.Sprintf("上游 %q 最近刷新失败，正在使用缓存: %s", u.Name, u.LastError))
+		}
+	}
+	if len(nodes) == 0 {
+		if len(warnings) == 0 {
+			warnings = append(warnings, "没有可用的节点")
+		}
+		return nil, fmt.Errorf("no nodes available: %s", strings.Join(warnings, "; "))
+	}
+
+	filtered, err := subscription.ApplyFilters(nodes, subscription.FilterOptions{
+		Include:      p.IncludeRegex,
+		Exclude:      p.ExcludeRegex,
+		IncludeTypes: p.IncludeTypes,
+		ExcludeTypes: p.ExcludeTypes,
+		Rename:       convertRenameRules(p.RenameRules),
+		Prefix:       p.Prefix,
+		Dedupe:       p.Dedupe,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(filtered) == 0 {
+		return nil, fmt.Errorf("all nodes were filtered out")
+	}
+	target := subscription.ResolveTarget(p.Target, requestedTarget, userAgent)
+	rendered, err := subscription.Render(filtered, p.Name, target)
+	if err != nil {
+		return nil, err
+	}
+	filename := sanitizeFilename(p.Name) + "." + rendered.Extension
+	return &BuildResult{
+		Nodes:       filtered,
+		Content:     rendered.Content,
+		ContentType: rendered.ContentType,
+		Extension:   rendered.Extension,
+		Target:      rendered.Target,
+		Filename:    filename,
+		Warnings:    warnings,
+		Upstreams:   used,
+		NodeCount:   len(filtered),
+	}, nil
+}
+
+func convertRenameRules(rules []store.RenameRule) []subscription.RenameRule {
+	out := make([]subscription.RenameRule, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, subscription.RenameRule{Pattern: r.Pattern, Replacement: r.Replacement})
+	}
+	return out
+}
+
+func sanitizeFilename(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "subscription"
+	}
+	replacer := strings.NewReplacer("/", "-", "\\", "-", ":", "-", "*", "-", "?", "-", "\"", "-", "<", "-", ">", "-", "|", "-")
+	name = replacer.Replace(name)
+	return strings.TrimSpace(name)
+}
+
+func (s *Service) settingInt(key string, fallback int) int {
+	v := s.store.GetSetting(key, "")
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return n
+	}
+	return fallback
+}
+
+func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
+
+func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }

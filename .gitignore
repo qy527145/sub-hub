@@ -32,3 +32,19 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Node / frontend
+node_modules/
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Build artifacts and local data
+bin/
+data/
+*.db
+*.db-shm
+*.db-wal
+.tmp-test/
+*.log
+.DS_Store

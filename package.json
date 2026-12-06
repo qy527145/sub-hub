@@ -1,0 +1,19 @@
+{
+  "name": "sub-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "web"
+  ],
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "dev:api": "go run .",
+    "dev:web": "cd web && bun run dev",
+    "build": "bun run scripts/build.ts",
+    "start": "bun run scripts/start.ts",
+    "test": "go test ./...",
+    "typecheck": "cd web && bun run typecheck",
+    "fmt": "go fmt ./..."
+  }
+}
