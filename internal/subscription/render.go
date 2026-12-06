@@ -242,6 +242,7 @@ type clashConfig struct {
 func renderClash(nodes []Node, profileName string, providerOnly bool) ([]byte, error) {
 	proxies := make([]map[string]any, 0, len(nodes))
 	names := make([]string, 0, len(nodes))
+	autoNames := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		m := clashProxy(n)
 		if m == nil {
@@ -249,6 +250,12 @@ func renderClash(nodes []Node, profileName string, providerOnly bool) ([]byte, e
 		}
 		proxies = append(proxies, m)
 		names = append(names, n.Name)
+		if !n.Info {
+			autoNames = append(autoNames, n.Name)
+		}
+	}
+	if len(autoNames) == 0 {
+		autoNames = names
 	}
 	if len(proxies) == 0 {
 		return nil, fmt.Errorf("none of the selected nodes can be rendered for Clash")
@@ -267,7 +274,7 @@ func renderClash(nodes []Node, profileName string, providerOnly bool) ([]byte, e
 		Proxies:   proxies,
 		ProxyGroups: []clashGroup{
 			{Name: selectGroup, Type: "select", Proxies: append([]string{autoGroup, "DIRECT"}, names...)},
-			{Name: autoGroup, Type: "url-test", URL: "http://www.gstatic.com/generate_204", Interval: 300, Tolerance: 50, Proxies: names},
+			{Name: autoGroup, Type: "url-test", URL: "http://www.gstatic.com/generate_204", Interval: 300, Tolerance: 50, Proxies: autoNames},
 		},
 		Rules: []string{
 			"DOMAIN-SUFFIX,local,DIRECT",
@@ -435,6 +442,7 @@ func clashProxy(n Node) map[string]any {
 func renderSingBox(nodes []Node, profileName string) ([]byte, error) {
 	outbounds := make([]map[string]any, 0, len(nodes)+2)
 	tags := make([]string, 0, len(nodes))
+	defaultTag := ""
 	for _, n := range nodes {
 		var ob map[string]any
 		if n.Source == "singbox" && len(n.Raw) > 0 {
@@ -448,6 +456,12 @@ func renderSingBox(nodes []Node, profileName string) ([]byte, error) {
 		}
 		outbounds = append(outbounds, ob)
 		tags = append(tags, n.Name)
+		if defaultTag == "" && !n.Info {
+			defaultTag = n.Name
+		}
+	}
+	if defaultTag == "" && len(tags) > 0 {
+		defaultTag = tags[0]
 	}
 	if len(outbounds) == 0 {
 		return nil, fmt.Errorf("none of the selected nodes can be rendered for sing-box")
@@ -456,7 +470,7 @@ func renderSingBox(nodes []Node, profileName string) ([]byte, error) {
 		"type":      "selector",
 		"tag":       "节点选择",
 		"outbounds": append([]string{}, tags...),
-		"default":   tags[0],
+		"default":   defaultTag,
 	}
 	direct := map[string]any{"type": "direct", "tag": "DIRECT"}
 	outbounds = append(outbounds, selector, direct)
@@ -657,6 +671,7 @@ func pluginOptsString(opts map[string]string) string {
 func renderSurge(nodes []Node, profileName string) ([]byte, error) {
 	var lines []string
 	names := make([]string, 0, len(nodes))
+	autoNames := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		line := surgeProxy(n)
 		if line == "" {
@@ -664,6 +679,12 @@ func renderSurge(nodes []Node, profileName string) ([]byte, error) {
 		}
 		lines = append(lines, line)
 		names = append(names, surgeName(n.Name))
+		if !n.Info {
+			autoNames = append(autoNames, surgeName(n.Name))
+		}
+	}
+	if len(autoNames) == 0 {
+		autoNames = names
 	}
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("none of the selected nodes can be rendered for Surge")

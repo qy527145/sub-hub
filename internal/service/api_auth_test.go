@@ -193,7 +193,7 @@ func TestAPIAuthLoginRefreshConfig(t *testing.T) {
 		ConfigHeaders: map[string]string{"User-Agent": "OK-Client", "app": "1.2.7"},
 		ContentPath:   "data.content", FormatPath: "data.format", SHA256Path: "data.sha256",
 		AccessTokenPath: "data.access_token", RefreshTokenPath: "data.refresh_token",
-		ExpiresInPath: "data.expires_in", Idempotency: true, VerifyContent: true,
+		ExpiresInPath: "data.expires_in", Idempotency: true, VerifyContent: true, QuotaInfoNode: true,
 	}
 	id := newAPIUpstream(t, st, svc, cfg, store.APICredentials{Email: "user@example.com", Password: "secret"})
 
@@ -226,6 +226,21 @@ func TestAPIAuthLoginRefreshConfig(t *testing.T) {
 	}
 	if sec.AccessToken == "" || sec.RefreshToken == "" || sec.Password != "secret" {
 		t.Fatalf("token state not persisted: %+v", sec)
+	}
+
+	// The profile build prepends a display-only quota node cloned from the
+	// first real node.
+	build, err := svc.BuildProfile(context.Background(), &store.Profile{
+		Name: "quota", UpstreamIDs: []int64{id}, Dedupe: true, Target: "clash", Enabled: true,
+	}, "clash", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(build.Nodes) != 2 || !build.Nodes[0].Info || !strings.Contains(build.Nodes[0].Name, "剩余流量") {
+		t.Fatalf("quota info node missing: %+v", build.Nodes)
+	}
+	if !strings.Contains(string(build.Content), "剩余流量") {
+		t.Fatalf("quota info node not rendered: %s", build.Content)
 	}
 
 	// A second refresh should reuse the valid access token for both config and

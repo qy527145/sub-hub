@@ -651,7 +651,7 @@ export function ProfilesPage() {
                   <div className="preview-nodes">
                     {preview.nodes.slice(0, 20).map((n: ProxyNode, idx) => (
                       <div className="preview-node" key={`${n.name}-${idx}`}>
-                        <Badge tone="blue">{n.type}</Badge>
+                        <Badge tone={n.info ? "amber" : "blue"}>{n.info ? "额度" : n.type}</Badge>
                         <span title={n.name}>{n.name}</span>
                         <em>
                           {n.server}:{n.port}

@@ -59,10 +59,11 @@ func NormalizeAPIConfig(cfg store.APIAuthConfig) store.APIAuthConfig {
 		}
 		cfg.Idempotency = true
 		cfg.VerifyContent = true
+		cfg.QuotaInfoNode = true
 		cfg.LoginHeaders = ensureHeaders(cfg.LoginHeaders, false)
 		cfg.RefreshHeaders = ensureHeaders(cfg.RefreshHeaders, false)
 		cfg.ConfigHeaders = ensureHeaders(cfg.ConfigHeaders, true)
-		cfg.MeHeaders = ensureHeaders(cfg.MeHeaders, true)
+		cfg.MeHeaders = ensureHeaders(cfg.MeHeaders, false)
 	}
 	if cfg.AccessTokenPath == "" {
 		cfg.AccessTokenPath = "data.access_token"
@@ -713,11 +714,17 @@ func parseAPIQuota(raw []byte) *store.APIQuota {
 		return nil
 	}
 	q := &store.APIQuota{}
-	q.Plan = findString(root, "plan_name", "plan")
-	q.QuotaBytes = findInt(root, "quota_bytes", "total_bytes", "traffic_total", "total")
-	q.UsedBytes = findInt(root, "used_bytes", "traffic_used", "used")
-	q.RemainingBytes = findInt(root, "remaining_bytes", "remaining")
-	if t, ok := findTime(root, "expires_at", "expired_at", "expiry", "expire_at"); ok {
+	q.Plan = findString(root, "plan_name", "plan", "subscription_plan")
+	q.QuotaBytes = findInt(root, "quota_bytes", "total_bytes", "traffic_total", "total", "traffic_quota", "quota")
+	q.UsedBytes = findInt(root, "used_bytes", "traffic_used", "used", "used_traffic")
+	q.RemainingBytes = findInt(root, "remaining_bytes", "remaining", "remaining_traffic", "left_bytes", "remaining_quota")
+	for _, key := range []string{"remaining_bytes", "remaining", "remaining_traffic", "left_bytes", "remaining_quota"} {
+		if _, ok := findValue(root, key); ok {
+			q.RemainingKnown = true
+			break
+		}
+	}
+	if t, ok := findTime(root, "expires_at", "expired_at", "expiry", "expire_at", "expiration"); ok {
 		q.ExpiresAt = &t
 	}
 	if q.Plan == "" && q.QuotaBytes == 0 && q.UsedBytes == 0 && q.RemainingBytes == 0 && q.ExpiresAt == nil {

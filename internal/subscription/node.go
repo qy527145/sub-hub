@@ -45,6 +45,7 @@ type Node struct {
 	Congestion     string            `json:"congestion,omitempty"`
 	UDPRelayMode   string            `json:"udp_relay_mode,omitempty"`
 	RawURI         string            `json:"raw_uri,omitempty"`
+	Info           bool              `json:"info,omitempty"`
 	Raw            map[string]any    `json:"raw,omitempty"`
 	Extra          map[string]any    `json:"extra,omitempty"`
 	Source         string            `json:"source,omitempty"`
@@ -153,7 +154,7 @@ func (n Node) DedupeKey() string {
 
 func (n Node) URI() string {
 	if n.RawURI != "" && (n.Source == "uri" || n.Source == "base64") {
-		return n.RawURI
+		return replaceURIFragment(n.RawURI, n.Name)
 	}
 	switch n.Type {
 	case "ss":
@@ -183,6 +184,13 @@ func (n Node) URI() string {
 
 func (n Node) fragment() string {
 	return url.QueryEscape(n.Name)
+}
+
+func replaceURIFragment(raw, name string) string {
+	if i := strings.LastIndex(raw, "#"); i >= 0 {
+		raw = raw[:i]
+	}
+	return raw + "#" + url.QueryEscape(name)
 }
 
 func hostPort(n Node) string {

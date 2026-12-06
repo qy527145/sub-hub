@@ -137,6 +137,7 @@ bun run start     # 启动二进制，默认 :8080，服务 web/dist
    - 用量：`/me`
 3. 填写客户端登录邮箱、密码（推荐；refresh token 会被服务端轮换，可选填），点击「抓取并测试解析」。
 4. 保存后看到节点数、套餐用量与 token 状态。
+5. 当 `/me` 返回剩余流量时，订阅输出会在最前面插入一个 **“剩余流量：xx GB”** 展示节点。它复用第一个真实节点的连接参数，只改名字（类似 v2board 的信息伪节点）；选中它会连接到该真实节点。OK 预设默认开启，可在 API 配置 JSON 中用 `quota_info_node` 关闭。
 
 凭据与 token 会使用 AES-256-GCM 加密后写入 SQLite。密钥默认在数据目录的 `subhub.key`（与 `subhub.db` 同级），也可以通过 `SUBHUB_SECRET_KEY` 提供 base64 的 32 字节密钥。**备份数据库时请同时备份 `subhub.key`**；密钥丢失后需要重新填写 API 密码。
 
@@ -150,6 +151,7 @@ API 上游的配置是声明式的 JSON（在编辑页可直接改），关键�
 | `content_path` | 从配置响应中提取节点文本的 JSON 路径，默认 `data.content` |
 | `format_path` | 配置响应里的格式提示，`mihomo` 会映射到 Clash |
 | `sha256_path` + `verify_content` | 校验节点文本完整性 |
+| `quota_info_node` | 是否插入“剩余流量”展示节点；OK 预设默认开启 |
 | `access_token_path` / `refresh_token_path` / `expires_in_path` | token 字段路径 |
 | `idempotency` | 登录/刷新时自动发送 `Idempotency-Key` |
 

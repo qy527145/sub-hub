@@ -447,6 +447,7 @@ func (s *Service) BuildProfile(ctx context.Context, p *store.Profile, requestedT
 	if len(filtered) == 0 {
 		return nil, fmt.Errorf("all nodes were filtered out")
 	}
+	filtered = addQuotaInfoNodes(filtered, ordered)
 	target := subscription.ResolveTarget(p.Target, requestedTarget, userAgent)
 	rendered, err := subscription.Render(filtered, p.Name, target)
 	if err != nil {
@@ -495,3 +496,92 @@ func (s *Service) settingInt(key string, fallback int) int {
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+// addQuotaInfoNodes prepends a display-only proxy carrying the remaining quota
+// reported by an API-backed upstream. It clones the first surviving node so
+// every client format can represent it without inventing credentials.
+func addQuotaInfoNodes(nodes []subscription.Node, upstreams []store.Upstream) []subscription.Node {
+	firstByUpstream := map[int64]subscription.Node{}
+	for _, n := range nodes {
+		if _, ok := firstByUpstream[n.UpstreamID]; !ok {
+			firstByUpstream[n.UpstreamID] = n
+		}
+	}
+	var infos []subscription.Node
+	for _, u := range upstreams {
+		if !u.APIConfig.QuotaInfoNode && u.APIConfig.Preset != "okyun" {
+			continue
+		}
+		remaining, ok := quotaRemaining(u.APIStatus.Quota)
+		if !ok {
+			continue
+		}
+		template, ok := firstByUpstream[u.ID]
+		if !ok {
+			continue
+		}
+		info := template
+		info.Name = "剩余流量：" + formatInfoBytes(remaining)
+		info.Info = true
+		infos = append(infos, info)
+	}
+	if len(infos) == 0 {
+		return nodes
+	}
+	out := make([]subscription.Node, 0, len(infos)+len(nodes))
+	out = append(out, infos...)
+	out = append(out, nodes...)
+	subscription.EnsureUniqueNames(out)
+	return out
+}
+
+func quotaRemaining(q *store.APIQuota) (int64, bool) {
+	if q == nil {
+		return 0, false
+	}
+	if q.RemainingKnown {
+		if q.RemainingBytes < 0 {
+			return 0, false
+		}
+		return q.RemainingBytes, true
+	}
+	if q.RemainingBytes > 0 {
+		return q.RemainingBytes, true
+	}
+	if q.QuotaBytes > 0 && q.UsedBytes > 0 {
+		remaining := q.QuotaBytes - q.UsedBytes
+		if remaining < 0 {
+			remaining = 0
+		}
+		return remaining, true
+	}
+	if q.QuotaBytes > 0 && q.RemainingBytes == 0 && q.UsedBytes == 0 {
+		// Some panels only expose total when nothing has been used yet.
+		return q.QuotaBytes, true
+	}
+	return 0, false
+}
+
+func formatInfoBytes(n int64) string {
+	if n < 0 {
+		return "不限"
+	}
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KB", "MB", "GB", "TB", "PB"}
+	value := float64(n) / 1024
+	idx := 0
+	for value >= 1024 && idx < len(units)-1 {
+		value /= 1024
+		idx++
+	}
+	switch {
+	case value >= 100:
+		return fmt.Sprintf("%.0f %s", value, units[idx])
+	case value >= 10:
+		return fmt.Sprintf("%.1f %s", value, units[idx])
+	default:
+		return fmt.Sprintf("%.2f %s", value, units[idx])
+	}
+}

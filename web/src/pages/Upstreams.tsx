@@ -64,7 +64,7 @@ const OK_API_CONFIG: APIAuthConfig = {
   login_headers: { "User-Agent": "OK-Client", Accept: "application/json" },
   refresh_headers: { "User-Agent": "OK-Client", Accept: "application/json" },
   config_headers: { "User-Agent": "OK-Client", Accept: "application/json", app: "1.2.7" },
-  me_headers: { "User-Agent": "OK-Client", Accept: "application/json", app: "1.2.7" },
+  me_headers: { "User-Agent": "OK-Client", Accept: "application/json" },
   content_path: "data.content",
   format_path: "data.format",
   sha256_path: "data.sha256",
@@ -77,6 +77,7 @@ const OK_API_CONFIG: APIAuthConfig = {
   device_name: "Windows",
   idempotency: true,
   verify_content: true,
+  quota_info_node: true,
 };
 
 const OK_API_CONFIG_TEXT = JSON.stringify(OK_API_CONFIG, null, 2);

@@ -30,6 +30,7 @@ export interface APIAuthConfig {
   device_name?: string;
   idempotency?: boolean;
   verify_content?: boolean;
+  quota_info_node?: boolean;
 }
 
 export interface APIQuota {
@@ -112,6 +113,7 @@ export interface ProxyNode {
   congestion?: string;
   udp_relay_mode?: string;
   raw_uri?: string;
+  info?: boolean;
   source?: string;
   upstream_id?: number;
   upstream_name?: string;

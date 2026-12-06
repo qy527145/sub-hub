@@ -319,6 +319,34 @@ function parse(ctx) {
 	}
 }
 
+func TestURIFragmentRename(t *testing.T) {
+	nodes, err := parseURIList("ss://YWVzLTEyOC1nY206cGFzcw@1.2.3.4:8388#OldName\n", "uri")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filtered, err := ApplyFilters(nodes, FilterOptions{
+		Rename: []RenameRule{{Pattern: "OldName", Replacement: "新名字"}},
+		Dedupe: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Render(filtered, "test", "base64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(out.Content)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(decoded), "%E6%96%B0%E5%90%8D%E5%AD%97") {
+		t.Fatalf("URI fragment was not renamed: %s", decoded)
+	}
+	if strings.Contains(string(decoded), "#OldName") {
+		t.Fatalf("old fragment leaked: %s", decoded)
+	}
+}
+
 func TestUniqueNames(t *testing.T) {
 	nodes := []Node{
 		{Type: "ss", Name: "same", Server: "1.1.1.1", Port: 1, Cipher: "aes-128-gcm", Password: "a"},

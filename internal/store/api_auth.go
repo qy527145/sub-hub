@@ -30,6 +30,7 @@ type APIAuthConfig struct {
 	DeviceName           string            `json:"device_name,omitempty"`
 	Idempotency          bool              `json:"idempotency,omitempty"`
 	VerifyContent        bool              `json:"verify_content,omitempty"`
+	QuotaInfoNode        bool              `json:"quota_info_node,omitempty"`
 }
 
 // APICredentials is write-only form input.
@@ -57,6 +58,7 @@ type APIQuota struct {
 	UsedBytes      int64      `json:"used_bytes,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 	CheckedAt      *time.Time `json:"checked_at,omitempty"`
+	RemainingKnown bool       `json:"remaining_known,omitempty"`
 }
 
 type APIStatus struct {
