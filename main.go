@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"flag"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -20,11 +22,30 @@ import (
 
 var version = "dev"
 
+//go:embed all:web/dist
+var embeddedWeb embed.FS
+
 func main() {
 	addr := flag.String("addr", env("SUBHUB_ADDR", "0.0.0.0:8080"), "listen address")
 	dbPath := flag.String("db", env("SUBHUB_DB", "data/subhub.db"), "SQLite database path")
-	webDir := flag.String("web", env("SUBHUB_WEB_DIR", "web/dist"), "frontend dist directory")
+	webDir := flag.String("web", env("SUBHUB_WEB_DIR", "web/dist"), "frontend dist directory (overrides embedded assets)")
 	flag.Parse()
+
+	// The frontend is embedded so the release artifact is a single binary.
+	// An explicit -web flag or SUBHUB_WEB_DIR still points at a directory on
+	// disk, which is handy for development and for swapping the UI in place.
+	webFS, err := fs.Sub(embeddedWeb, "web/dist")
+	if err != nil {
+		log.Fatalf("embedded web assets: %v", err)
+	}
+	if os.Getenv("SUBHUB_WEB_DIR") != "" {
+		webFS = os.DirFS(*webDir)
+	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "web" {
+			webFS = os.DirFS(*webDir)
+		}
+	})
 
 	st, err := store.Open(*dbPath)
 	if err != nil {
@@ -56,6 +77,7 @@ func main() {
 
 	handler := api.New(st, svc, api.Config{
 		WebDir:  *webDir,
+		WebFS:   webFS,
 		Version: version,
 		Box:     box,
 	})

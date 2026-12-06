@@ -1,13 +1,13 @@
 [Unit]
-Description=Route subhub (uid 999) traffic outside WireGuard/warp
+Description=Route SubHub (uid 999) and nginx (uid 33) traffic outside WireGuard/warp
 After=network-online.target wg-quick@warp.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'ip rule add uidrange 999-999 lookup main priority 32750 2>/dev/null || true; ip -6 rule add uidrange 999-999 unreachable priority 32750 2>/dev/null || true'
-ExecStop=/bin/sh -c 'ip rule del uidrange 999-999 lookup main priority 32750 2>/dev/null || true; ip -6 rule del uidrange 999-999 unreachable priority 32750 2>/dev/null || true'
+ExecStart=/bin/sh -c 'ip rule add uidrange 999-999 lookup main priority 32750 2>/dev/null || true; ip -6 rule add uidrange 999-999 unreachable priority 32750 2>/dev/null || true; ip rule add uidrange 33-33 lookup main priority 32750 2>/dev/null || true; ip -6 rule add uidrange 33-33 unreachable priority 32750 2>/dev/null || true'
+ExecStop=/bin/sh -c 'ip rule del uidrange 999-999 lookup main priority 32750 2>/dev/null || true; ip -6 rule del uidrange 999-999 unreachable priority 32750 2>/dev/null || true; ip rule del uidrange 33-33 lookup main priority 32750 2>/dev/null || true; ip -6 rule del uidrange 33-33 unreachable priority 32750 2>/dev/null || true'
 
 [Install]
 WantedBy=multi-user.target

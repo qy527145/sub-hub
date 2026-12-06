@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +25,7 @@ import (
 
 type Config struct {
 	WebDir     string
+	WebFS      fs.FS
 	Version    string
 	SessionTTL time.Duration
 	Box        *secretbox.Box
@@ -346,8 +347,11 @@ func (s *Server) subURL(r *http.Request, token string) string {
 }
 
 func (s *Server) staticHandler() http.Handler {
-	dir := s.cfg.WebDir
-	fs := http.FileServer(http.Dir(dir))
+	webFS := s.cfg.WebFS
+	if webFS == nil {
+		webFS = os.DirFS(s.cfg.WebDir)
+	}
+	fileServer := http.FileServer(http.FS(webFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 			jsonError(w, http.StatusNotFound, "not found")
@@ -359,30 +363,34 @@ func (s *Server) staticHandler() http.Handler {
 		}
 		clean := path.Clean("/" + r.URL.Path)
 		rel := strings.TrimPrefix(clean, "/")
-		filePath := filepath.Join(dir, filepath.FromSlash(rel))
-		if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
+		if info, err := fs.Stat(webFS, rel); err == nil && !info.IsDir() {
 			if strings.HasPrefix(clean, "/assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			}
-			fs.ServeHTTP(w, r)
+			fileServer.ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(clean, "/assets/") {
 			http.NotFound(w, r)
 			return
 		}
-		index := filepath.Join(dir, "index.html")
-		if _, err := os.Stat(index); err != nil {
+		index, err := fs.ReadFile(webFS, "index.html")
+		if err != nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `<!doctype html><html><body style="font-family:system-ui;background:#0b1020;color:#e5e7eb;padding:40px">
 <h2>SubHub 前端尚未构建</h2>
 <p>开发模式：<code>bun run dev</code>，然后访问 <a style="color:#7dd3fc" href="http://localhost:5173">http://localhost:5173</a></p>
-<p>生产模式：<code>bun run build</code> 后重启服务。</p></body></html>`)
+<p>生产模式：<code>bun run build</code> 后重新编译二进制。</p></body></html>`)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFile(w, r, index)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(index)))
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(index)
 	})
 }
 

@@ -9,8 +9,7 @@ SubHub 以单文件 + supervisor 运行，只监听 `127.0.0.1:18080`；nginx �
 ## 服务器布局
 
 ```
-/opt/sub-hub/sub-hub              静态链接的 Go 二进制
-/opt/sub-hub/web/dist/            前端构建产物
+/opt/sub-hub/sub-hub              静态链接的 Go 二进制（前端已 go:embed 进去）
 /opt/sub-hub/data/                SQLite + subhub.key（0700，属主 subhub）
 /etc/supervisor/conf.d/sub-hub.conf
 /etc/nginx/conf.d/sub-hub.conf
@@ -18,6 +17,9 @@ SubHub 以单文件 + supervisor 运行，只监听 `127.0.0.1:18080`；nginx �
 /var/log/sub-hub/                 supervisor 日志
 /var/www/certbot/                 ACME webroot
 ```
+
+前端通过 `//go:embed all:web/dist` 编进二进制，部署时只需要传一个 `sub-hub`
+文件。`-web <dir>` 或 `SUBHUB_WEB_DIR` 可以临时覆盖为磁盘目录，便于开发调试。
 
 运行用户为系统用户 `subhub`（`/usr/sbin/nologin`），supervisor 里 `umask=0077`。
 
@@ -27,11 +29,14 @@ SubHub 以单文件 + supervisor 运行，只监听 `127.0.0.1:18080`；nginx �
 OK 云）的 WAF 会直接 403 掉 WARP / 云厂商出口，而且 Go 默认优先连 IPv6，
 IPv6 默认路由同样走 WARP，会在 TLS 握手阶段被拒。
 
-`subhub-warp-bypass` 给 uid 999（`subhub`）加两条策略路由：
+`subhub-warp-bypass` 给 uid 999（`subhub`）和 uid 33（`www-data`，nginx
+worker）加两条策略路由：
 
-- `ip rule add uidrange 999-999 lookup main priority 32750`：IPv4 走 GCP 原生出口
-- `ip -6 rule add uidrange 999-999 unreachable priority 32750`：IPv6 直接不可达，
+- `ip rule add uidrange <uid>-<uid> lookup main priority 32750`：IPv4 走 GCP 原生出口
+- `ip -6 rule add uidrange <uid>-<uid> unreachable priority 32750`：IPv6 直接不可达，
   让 Go 回退到 IPv4
+
+nginx 的响应流量也走原生出口，避免大文件回源 Cloudflare 时绕一圈 WARP。
 
 安装：
 
@@ -46,24 +51,22 @@ OK 云 API 必须用适配器默认的 `https://live.xn--fiqs8s96v5tnx40a.net/ur
 
 ## 首次部署 / 更新
 
-本地构建（前端 + Linux 二进制）：
+本地构建（先把前端打进 `web/dist`，再编译时 embed 进二进制）：
 
 ```bash
-bun run build                     # 产出 web/dist 和 bin/sub-hub(.exe)
+(cd web && bun run build)
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
   -ldflags "-s -w -X main.version=$(git rev-parse --short HEAD)" \
   -o bin/sub-hub-linux .
 ```
 
-上传并安装：
+上传并安装（只有一个文件）：
 
 ```bash
-tar -czf /tmp/subhub.tar.gz bin/sub-hub-linux web/dist
-scp /tmp/subhub.tar.gz gcp:/tmp/
-ssh gcp 'tar -xzf /tmp/subhub.tar.gz -C /tmp &&
-  install -m755 /tmp/bin/sub-hub-linux /opt/sub-hub/sub-hub &&
-  rm -rf /opt/sub-hub/web/dist && cp -r /tmp/web/dist /opt/sub-hub/web/dist &&
-  chown -R subhub:subhub /opt/sub-hub &&
+scp bin/sub-hub-linux gcp:/tmp/
+ssh gcp 'install -m755 /tmp/sub-hub-linux /opt/sub-hub/sub-hub.new &&
+  mv /opt/sub-hub/sub-hub.new /opt/sub-hub/sub-hub &&
+  rm -f /tmp/sub-hub-linux &&
   supervisorctl restart sub-hub'
 ```
 

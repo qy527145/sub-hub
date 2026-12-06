@@ -55,15 +55,17 @@ SUBHUB_ADMIN_USER=you SUBHUB_ADMIN_PASSWORD='a-long-password' bun run dev
 ### 生产构建
 
 ```bash
-bun run build     # 构建 web/dist + bin/sub-hub(.exe)
-bun run start     # 启动二进制，默认 :8080，服务 web/dist
+bun run build     # 构建 web/dist 并编译 bin/sub-hub(.exe)，前端 embed 进二进制
+bun run start     # 启动二进制，默认 :8080，直接服务内置前端
 ```
 
 也可以直接指定参数：
 
 ```bash
-./bin/sub-hub -addr 0.0.0.0:8080 -db data/subhub.db -web web/dist
+./bin/sub-hub -addr 0.0.0.0:8080 -db data/subhub.db
 ```
+
+需要临时替换前端（调试或热更新）时，用 `-web <dir>` 或 `SUBHUB_WEB_DIR` 指向磁盘目录。
 
 ### 脚本
 
@@ -353,7 +355,7 @@ curl -X POST 'https://sub.example.com/api/v1/traffic/report' \
 | --- | --- | --- |
 | `SUBHUB_ADDR` / `-addr` | `0.0.0.0:8080` | 监听地址 |
 | `SUBHUB_DB` / `-db` | `data/subhub.db` | SQLite 路径 |
-| `SUBHUB_WEB_DIR` / `-web` | `web/dist` | 前端静态目录 |
+| `SUBHUB_WEB_DIR` / `-web` | 空（使用内置前端） | 覆盖为磁盘上的前端目录 |
 | `SUBHUB_ADMIN_USER` | `admin` | 首次启动创建的管理员用户名 |
 | `SUBHUB_ADMIN_PASSWORD` | `admin123` | 首次启动密码；保持默认会强制登录后修改 |
 | `SUBHUB_SECRET_KEY` | 空 | API 凭据加密密钥（base64 32 字节）；留空使用数据目录下的 `subhub.key` |
@@ -402,7 +404,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=/opt/sub-hub
-ExecStart=/opt/sub-hub/bin/sub-hub -addr 127.0.0.1:8080 -db /opt/sub-hub/data/subhub.db -web /opt/sub-hub/web/dist
+ExecStart=/opt/sub-hub/bin/sub-hub -addr 127.0.0.1:8080 -db /opt/sub-hub/data/subhub.db
 Restart=on-failure
 User=subhub
 

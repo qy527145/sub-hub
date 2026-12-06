@@ -36,7 +36,8 @@ go.work.sum
 # Node / frontend
 node_modules/
 web/node_modules/
-web/dist/
+web/dist/*
+!web/dist/.gitkeep
 *.tsbuildinfo
 
 # Build artifacts and local data
