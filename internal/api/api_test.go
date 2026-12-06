@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"subhub/internal/api"
+	"subhub/internal/secretbox"
 	"subhub/internal/service"
 	"subhub/internal/store"
 )
@@ -64,8 +67,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	if _, err := st.EnsureAdmin("admin", "testpass123"); err != nil {
 		t.Fatal(err)
 	}
-	svc := service.New(st)
-	handler := api.New(st, svc, api.Config{WebDir: filepath.Join(dir, "dist"), Version: "test"})
+	box, err := secretbox.OpenOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(st, box)
+	handler := api.New(st, svc, api.Config{WebDir: filepath.Join(dir, "dist"), Version: "test", Box: box})
 	ts := httptest.NewServer(handler.Handler())
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
@@ -403,4 +410,114 @@ func itoa64(n int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+func TestAPIUpstreamCreateAndRedact(t *testing.T) {
+	env := newTestEnv(t)
+	env.login()
+
+	var loginCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, r *http.Request) {
+		loginCalls++
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["email"] != "user@example.com" || body["password"] != "secret-pass" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"invalid_credentials"}`))
+			return
+		}
+		fakeJSON(w, map[string]any{"data": map[string]any{
+			"access_token": "pa_test", "refresh_token": "pr_test", "token_type": "Bearer", "expires_in": 3600,
+		}})
+	})
+	mux.HandleFunc("GET /configuration", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer pa_test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		sum := sha256.Sum256([]byte(testClash))
+		fakeJSON(w, map[string]any{"data": map[string]any{
+			"format": "mihomo", "content": testClash, "sha256": hex.EncodeToString(sum[:]),
+		}})
+	})
+	mux.HandleFunc("GET /me", func(w http.ResponseWriter, r *http.Request) {
+		fakeJSON(w, map[string]any{"data": map[string]any{
+			"plan_name": "Test", "quota_bytes": 1000, "remaining_bytes": 700, "used_bytes": 300,
+			"expires_at": "2030-01-01T00:00:00Z",
+		}})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	payload := map[string]any{
+		"name": "OK API", "source": "api", "format": "auto", "enabled": true, "refresh_interval": 0,
+		"api_config": map[string]any{
+			"preset":         "custom",
+			"login_url":      ts.URL + "/auth/login",
+			"config_url":     ts.URL + "/configuration",
+			"me_url":         ts.URL + "/me",
+			"login_body":     map[string]string{"email": "{{email}}", "password": "{{password}}"},
+			"login_headers":  map[string]string{"User-Agent": "OK-Client"},
+			"config_headers": map[string]string{"User-Agent": "OK-Client", "app": "1.2.7"},
+			"content_path":   "data.content", "format_path": "data.format", "sha256_path": "data.sha256",
+			"access_token_path": "data.access_token", "refresh_token_path": "data.refresh_token",
+			"expires_in_path": "data.expires_in", "verify_content": true, "idempotency": true,
+		},
+		"api_credentials": map[string]string{"email": "user@example.com", "password": "secret-pass"},
+	}
+	resp, body := env.do("POST", "/api/upstreams", payload, true)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create api upstream: %d %s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), "secret-pass") || strings.Contains(string(body), "user@example.com") {
+		t.Fatalf("credentials leaked in response: %s", body)
+	}
+	up := decodeJSON[store.Upstream](t, body)
+	if up.Source != "api" || up.NodeCount != 3 || up.APIStatus.Quota == nil || up.APIStatus.Quota.Plan != "Test" {
+		t.Fatalf("unexpected api upstream: %+v", up)
+	}
+	if up.APIStatus.EmailMasked != "us***@example.com" {
+		t.Fatalf("unexpected email mask: %q", up.APIStatus.EmailMasked)
+	}
+	if loginCalls != 1 {
+		t.Fatalf("expected one login, got %d", loginCalls)
+	}
+	stored, _ := env.store.GetUpstream(up.ID)
+	if strings.Contains(stored.APISecrets, "secret-pass") {
+		t.Fatal("credentials are not encrypted at rest")
+	}
+
+	// Testing an existing API upstream with blank credentials reuses the saved
+	// login state.
+	resp, body = env.do("POST", "/api/upstreams/test", map[string]any{
+		"source": "api", "upstream_id": up.ID, "format": "auto",
+	}, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("test api upstream: %d %s", resp.StatusCode, body)
+	}
+	result := decodeJSON[struct {
+		Count int `json:"count"`
+	}](t, body)
+	if result.Count != 3 {
+		t.Fatalf("unexpected test count: %d", result.Count)
+	}
+
+	// Editing without re-entering the password must retain the encrypted
+	// credentials and not trigger a credential change error.
+	payload["api_credentials"] = map[string]string{}
+	resp, body = env.do("PUT", "/api/upstreams/"+itoa(up.ID), payload, true)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update api upstream: %d %s", resp.StatusCode, body)
+	}
+	stored, _ = env.store.GetUpstream(up.ID)
+	if stored.APISecrets == "" {
+		t.Fatal("secrets were cleared by a blank credential update")
+	}
+}
+
+func fakeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(v)
 }

@@ -48,3 +48,9 @@ data/
 .tmp-test/
 *.log
 .DS_Store
+
+# local reverse-engineering / credential scratch
+.okapi/
+
+# API credential encryption key if stored beside a custom DB path
+subhub.key

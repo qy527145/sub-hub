@@ -16,21 +16,24 @@ import (
 )
 
 type upstreamInput struct {
-	Name            string            `json:"name"`
-	URL             string            `json:"url"`
-	FallbackURLs    []string          `json:"fallback_urls"`
-	Source          string            `json:"source"`
-	Content         string            `json:"content"`
-	Format          string            `json:"format"`
-	AdapterID       *int64            `json:"adapter_id"`
-	Enabled         *bool             `json:"enabled"`
-	UserAgent       string            `json:"user_agent"`
-	Headers         map[string]string `json:"headers"`
-	ProxyURL        string            `json:"proxy_url"`
-	Insecure        *bool             `json:"insecure"`
-	RefreshInterval *int              `json:"refresh_interval"`
-	SortOrder       int               `json:"sort_order"`
-	Notes           string            `json:"notes"`
+	Name            string                `json:"name"`
+	URL             string                `json:"url"`
+	FallbackURLs    []string              `json:"fallback_urls"`
+	Source          string                `json:"source"`
+	Content         string                `json:"content"`
+	Format          string                `json:"format"`
+	AdapterID       *int64                `json:"adapter_id"`
+	Enabled         *bool                 `json:"enabled"`
+	UserAgent       string                `json:"user_agent"`
+	Headers         map[string]string     `json:"headers"`
+	ProxyURL        string                `json:"proxy_url"`
+	Insecure        *bool                 `json:"insecure"`
+	RefreshInterval *int                  `json:"refresh_interval"`
+	SortOrder       int                   `json:"sort_order"`
+	Notes           string                `json:"notes"`
+	APIConfig       *store.APIAuthConfig  `json:"api_config"`
+	APICredentials  *store.APICredentials `json:"api_credentials"`
+	UpstreamID      int64                 `json:"upstream_id"`
 }
 
 var upstreamFormats = map[string]bool{
@@ -56,9 +59,25 @@ func (s *Server) validateUpstreamInput(w http.ResponseWriter, in *upstreamInput,
 			in.Source = "url"
 		}
 	}
-	if in.Source != "url" && in.Source != "content" {
-		jsonError(w, http.StatusBadRequest, "source 只能是 url 或 content")
+	if in.Source != "url" && in.Source != "content" && in.Source != "api" {
+		jsonError(w, http.StatusBadRequest, "source 只能是 url、content 或 api")
 		return nil
+	}
+	if in.Source == "api" {
+		if in.APIConfig == nil {
+			if existing == nil || existing.Source != "api" {
+				jsonError(w, http.StatusBadRequest, "API 上游缺少认证配置")
+				return nil
+			}
+			cfg := existing.APIConfig
+			in.APIConfig = &cfg
+		}
+		cfg := service.NormalizeAPIConfig(*in.APIConfig)
+		if err := service.ValidateAPIConfig(cfg); err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return nil
+		}
+		in.APIConfig = &cfg
 	}
 	if in.Source == "url" {
 		if err := validateUpstreamURL(in.URL); err != nil {
@@ -74,7 +93,7 @@ func (s *Server) validateUpstreamInput(w http.ResponseWriter, in *upstreamInput,
 				return nil
 			}
 		}
-	} else {
+	} else if in.Source == "content" {
 		if strings.TrimSpace(in.Content) == "" {
 			jsonError(w, http.StatusBadRequest, "手动内容不能为空")
 			return nil
@@ -140,6 +159,9 @@ func (s *Server) validateUpstreamInput(w http.ResponseWriter, in *upstreamInput,
 	if u.RefreshInterval > 30*24*3600 {
 		u.RefreshInterval = 30 * 24 * 3600
 	}
+	if in.Source == "api" && in.APIConfig != nil {
+		u.APIConfig = *in.APIConfig
+	}
 	if existing != nil {
 		u.ID = existing.ID
 		if in.Enabled == nil {
@@ -150,6 +172,10 @@ func (s *Server) validateUpstreamInput(w http.ResponseWriter, in *upstreamInput,
 		}
 		if in.RefreshInterval == nil {
 			u.RefreshInterval = existing.RefreshInterval
+		}
+		if in.Source == "api" {
+			u.APIStatus = existing.APIStatus
+			u.APISecrets = existing.APISecrets
 		}
 	}
 	return u
@@ -228,6 +254,19 @@ func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
+	if u.Source == "api" {
+		creds := store.APICredentials{}
+		if in.APICredentials != nil {
+			creds = *in.APICredentials
+		}
+		enc, status, _, err := s.svc.PrepareAPIAuth("", u.APIConfig, creds, store.APIStatus{}, true)
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		u.APISecrets = enc
+		u.APIStatus = status
+	}
 	id, err := s.store.CreateUpstream(u)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
@@ -235,8 +274,8 @@ func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request) {
 	}
 	created, _ := s.store.GetUpstream(id)
 	if created != nil && created.Enabled {
-		if created.Source == "content" {
-			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		if created.Source == "content" || created.Source == "api" {
+			ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 			_, _ = s.svc.RefreshUpstream(ctx, id)
 			cancel()
 			created, _ = s.store.GetUpstream(id)
@@ -270,17 +309,39 @@ func (s *Server) handleUpdateUpstream(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
+	var secretsEnc string
+	credentialsChanged := false
+	if u.Source == "api" {
+		creds := store.APICredentials{}
+		if in.APICredentials != nil {
+			creds = *in.APICredentials
+		}
+		enc, status, changed, err := s.svc.PrepareAPIAuth(existing.APISecrets, u.APIConfig, creds, existing.APIStatus, false)
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		secretsEnc = enc
+		credentialsChanged = changed
+		u.APISecrets = enc
+		u.APIStatus = status
+	}
 	if err := s.store.UpdateUpstream(u); err != nil {
 		jsonError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if upstreamFetchConfigChanged(existing, u) {
+	if u.Source == "api" {
+		_ = s.store.SaveUpstreamAuth(id, secretsEnc, u.APIStatus)
+	} else if existing.Source == "api" {
+		_ = s.store.SaveUpstreamAuth(id, "", store.APIStatus{})
+	}
+	if credentialsChanged || upstreamFetchConfigChanged(existing, u) {
 		_ = s.store.ClearUpstreamCache(id)
 	}
 	updated, _ := s.store.GetUpstream(id)
 	if updated != nil && updated.Enabled {
-		if updated.Source == "content" {
-			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		if updated.Source == "content" || updated.Source == "api" {
+			ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 			_, _ = s.svc.RefreshUpstream(ctx, id)
 			cancel()
 			updated, _ = s.store.GetUpstream(id)
@@ -398,7 +459,19 @@ func (s *Server) handleTestUpstream(w http.ResponseWriter, r *http.Request) {
 			in.Source = "url"
 		}
 	}
-	if in.Source == "url" {
+	if in.Source == "api" {
+		if in.APIConfig != nil {
+			cfg := service.NormalizeAPIConfig(*in.APIConfig)
+			if err := service.ValidateAPIConfig(cfg); err != nil {
+				jsonError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			in.APIConfig = &cfg
+		} else if in.UpstreamID == 0 {
+			jsonError(w, http.StatusBadRequest, "API 上游缺少认证配置")
+			return
+		}
+	} else if in.Source == "url" {
 		if err := validateUpstreamURL(in.URL); err != nil {
 			jsonError(w, http.StatusBadRequest, err.Error())
 			return
@@ -436,15 +509,18 @@ func (s *Server) handleTestUpstream(w http.ResponseWriter, r *http.Request) {
 
 func serviceTestInput(in upstreamInput) service.TestInput {
 	out := service.TestInput{
-		Source:       in.Source,
-		URL:          in.URL,
-		FallbackURLs: in.FallbackURLs,
-		Content:      in.Content,
-		Format:       in.Format,
-		AdapterID:    in.AdapterID,
-		UserAgent:    in.UserAgent,
-		Headers:      in.Headers,
-		ProxyURL:     in.ProxyURL,
+		Source:         in.Source,
+		URL:            in.URL,
+		FallbackURLs:   in.FallbackURLs,
+		Content:        in.Content,
+		Format:         in.Format,
+		AdapterID:      in.AdapterID,
+		UserAgent:      in.UserAgent,
+		Headers:        in.Headers,
+		ProxyURL:       in.ProxyURL,
+		APIConfig:      in.APIConfig,
+		APICredentials: in.APICredentials,
+		UpstreamID:     in.UpstreamID,
 	}
 	if in.Insecure != nil {
 		out.Insecure = *in.Insecure
@@ -459,6 +535,9 @@ func upstreamFetchConfigChanged(a, b *store.Upstream) bool {
 	if a.URL != b.URL || a.Source != b.Source || a.Content != b.Content ||
 		a.Format != b.Format || a.UserAgent != b.UserAgent || a.ProxyURL != b.ProxyURL ||
 		a.Insecure != b.Insecure {
+		return true
+	}
+	if string(mustJSON(a.APIConfig)) != string(mustJSON(b.APIConfig)) {
 		return true
 	}
 	if (a.AdapterID == nil) != (b.AdapterID == nil) {
@@ -479,4 +558,9 @@ func upstreamFetchConfigChanged(a, b *store.Upstream) bool {
 		}
 	}
 	return false
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }

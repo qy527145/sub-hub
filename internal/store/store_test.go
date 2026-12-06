@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -153,5 +154,40 @@ func TestEnsureAdmin(t *testing.T) {
 	}
 	if !st.CheckPassword(user.ID, "testpass123") || st.CheckPassword(user.ID, "other") {
 		t.Fatal("password check failed")
+	}
+}
+
+func TestUpgradeFromSchemaV1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schemaV1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO upstreams(name, source, format, refresh_interval, created_at, updated_at)
+		VALUES('old', 'url', 'auto', 3600, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ups, err := st.ListUpstreams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ups) != 1 || ups[0].Name != "old" {
+		t.Fatalf("unexpected upstreams: %+v", ups)
+	}
+	if ups[0].APIConfig.Preset != "" || ups[0].APIStatus.EmailMasked != "" {
+		t.Fatalf("unexpected api defaults: %+v", ups[0])
 	}
 }

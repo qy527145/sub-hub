@@ -80,9 +80,14 @@ func (s *Store) migrate() error {
 	}
 	migrations := []struct {
 		version int
-		stmt    string
+		stmts   []string
 	}{
-		{1, schemaV1},
+		{1, []string{schemaV1}},
+		{2, []string{
+			"ALTER TABLE upstreams ADD COLUMN api_config TEXT NOT NULL DEFAULT '{}'",
+			"ALTER TABLE upstreams ADD COLUMN api_status TEXT NOT NULL DEFAULT '{}'",
+			"ALTER TABLE upstreams ADD COLUMN api_secrets TEXT NOT NULL DEFAULT ''",
+		}},
 	}
 	for _, m := range migrations {
 		if version >= m.version {
@@ -92,9 +97,11 @@ func (s *Store) migrate() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(m.stmt); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("migration %d: %w", m.version, err)
+		for _, stmt := range m.stmts {
+			if _, err := tx.Exec(stmt); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %d: %w", m.version, err)
+			}
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
 			tx.Rollback()

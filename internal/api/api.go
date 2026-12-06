@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"subhub/internal/secretbox"
 	"subhub/internal/service"
 	"subhub/internal/store"
 )
@@ -26,6 +27,7 @@ type Config struct {
 	WebDir     string
 	Version    string
 	SessionTTL time.Duration
+	Box        *secretbox.Box
 }
 
 type Server struct {

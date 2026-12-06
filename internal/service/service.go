@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"subhub/internal/secretbox"
 	"subhub/internal/store"
 	"subhub/internal/subscription"
 )
@@ -16,15 +17,21 @@ import (
 type Service struct {
 	store    *store.Store
 	registry *subscription.Registry
+	box      *secretbox.Box
 
 	locksMu sync.Mutex
 	locks   map[int64]*sync.Mutex
 }
 
-func New(st *store.Store) *Service {
+func New(st *store.Store, box ...*secretbox.Box) *Service {
+	var sb *secretbox.Box
+	if len(box) > 0 {
+		sb = box[0]
+	}
 	return &Service{
 		store:    st,
 		registry: subscription.NewRegistry(),
+		box:      sb,
 		locks:    map[int64]*sync.Mutex{},
 	}
 }
@@ -119,6 +126,32 @@ func (s *Service) refresh(ctx context.Context, u *store.Upstream) (*RefreshResul
 	}
 	if format == "custom" && adapterScript == "" {
 		return nil, fmt.Errorf("format is custom but no adapter is selected")
+	}
+
+	if u.Source == "api" {
+		apiRes, err := s.refreshAPIUpstream(ctx, u)
+		if err != nil {
+			return &RefreshResult{Upstream: u}, err
+		}
+		parserFormat := ResolveAPIParserFormat(format, apiRes.FormatHint)
+		nodes, detected, err := s.registry.Parse(parserFormat, adapterScript, subscription.ParseInput{
+			Body:        apiRes.Content,
+			ContentType: "text/plain",
+			URL:         u.APIConfig.ConfigURL,
+			Headers:     u.Headers,
+		})
+		if err != nil {
+			return &RefreshResult{Upstream: u, Status: apiRes.StatusCode}, fmt.Errorf("parse failed: %w", err)
+		}
+		nodesJSON, _ := jsonMarshal(nodes)
+		fetchedAt := time.Now()
+		if err := s.store.SaveUpstreamCache(u.ID, string(apiRes.RawBody), "application/json", "", "",
+			string(nodesJSON), len(nodes), detected, apiRes.StatusCode, fetchedAt); err != nil {
+			return nil, err
+		}
+		return &RefreshResult{
+			Upstream: u, Nodes: nodes, Format: detected, Status: apiRes.StatusCode,
+		}, nil
 	}
 
 	result := &RefreshResult{Upstream: u}
@@ -222,6 +255,25 @@ func (s *Service) TestUpstream(ctx context.Context, in TestInput) (*TestResult, 
 	if format == "custom" && adapterScript == "" {
 		return nil, fmt.Errorf("custom format requires an adapter")
 	}
+	if in.Source == "api" {
+		res, err := s.testAPIUpstream(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		parserFormat := ResolveAPIParserFormat(format, res.FormatHint)
+		contentType := "text/plain"
+		apiURL := ""
+		if in.APIConfig != nil {
+			apiURL = in.APIConfig.ConfigURL
+		}
+		nodes, detected, err := s.registry.Parse(parserFormat, adapterScript, subscription.ParseInput{
+			Body: res.Content, ContentType: contentType, URL: apiURL,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &TestResult{Nodes: nodes, Format: detected, Status: res.StatusCode, Bytes: len(res.Content)}, nil
+	}
 	timeout := s.settingInt("upstream_timeout", 20)
 	proxyURL := in.ProxyURL
 	if proxyURL == "" {
@@ -282,17 +334,20 @@ func (s *Service) TestUpstream(ctx context.Context, in TestInput) (*TestResult, 
 }
 
 type TestInput struct {
-	Source        string            `json:"source"`
-	URL           string            `json:"url"`
-	FallbackURLs  []string          `json:"fallback_urls"`
-	Content       string            `json:"content"`
-	Format        string            `json:"format"`
-	AdapterID     *int64            `json:"adapter_id"`
-	AdapterScript string            `json:"adapter_script"`
-	UserAgent     string            `json:"user_agent"`
-	Headers       map[string]string `json:"headers"`
-	ProxyURL      string            `json:"proxy_url"`
-	Insecure      bool              `json:"insecure"`
+	Source         string                `json:"source"`
+	URL            string                `json:"url"`
+	FallbackURLs   []string              `json:"fallback_urls"`
+	Content        string                `json:"content"`
+	Format         string                `json:"format"`
+	AdapterID      *int64                `json:"adapter_id"`
+	AdapterScript  string                `json:"adapter_script"`
+	UserAgent      string                `json:"user_agent"`
+	Headers        map[string]string     `json:"headers"`
+	ProxyURL       string                `json:"proxy_url"`
+	Insecure       bool                  `json:"insecure"`
+	APIConfig      *store.APIAuthConfig  `json:"api_config"`
+	APICredentials *store.APICredentials `json:"api_credentials"`
+	UpstreamID     int64                 `json:"upstream_id"`
 }
 
 type TestResult struct {

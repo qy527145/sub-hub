@@ -5,12 +5,58 @@ export interface User {
   created_at: string;
 }
 
+export interface APIAuthConfig {
+  preset?: string;
+  login_url?: string;
+  refresh_url?: string;
+  config_url?: string;
+  me_url?: string;
+  login_body?: Record<string, string>;
+  refresh_body?: Record<string, string>;
+  login_headers?: Record<string, string>;
+  refresh_headers?: Record<string, string>;
+  config_headers?: Record<string, string>;
+  me_headers?: Record<string, string>;
+  content_path?: string;
+  format_path?: string;
+  sha256_path?: string;
+  access_token_path?: string;
+  refresh_token_path?: string;
+  expires_in_path?: string;
+  expires_at_path?: string;
+  refresh_expires_at_path?: string;
+  token_type_path?: string;
+  client_id?: string;
+  device_name?: string;
+  idempotency?: boolean;
+  verify_content?: boolean;
+}
+
+export interface APIQuota {
+  plan?: string;
+  quota_bytes?: number;
+  remaining_bytes?: number;
+  used_bytes?: number;
+  expires_at?: string | null;
+  checked_at?: string | null;
+}
+
+export interface APIStatus {
+  email_masked?: string;
+  has_password?: boolean;
+  has_refresh_token?: boolean;
+  token_expires_at?: string | null;
+  refresh_expires_at?: string | null;
+  last_login_at?: string | null;
+  quota?: APIQuota | null;
+}
+
 export interface Upstream {
   id: number;
   name: string;
   url: string;
   fallback_urls: string[];
-  source: "url" | "content";
+  source: "url" | "content" | "api";
   content: string;
   format: string;
   adapter_id: number | null;
@@ -29,6 +75,8 @@ export interface Upstream {
   last_format: string;
   created_at: string;
   updated_at: string;
+  api_config?: APIAuthConfig;
+  api_status?: APIStatus;
 }
 
 export interface ProxyNode {

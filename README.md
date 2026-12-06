@@ -10,7 +10,8 @@
 
 ## 功能
 
-- **多上游管理**：远程 URL（支持备用地址、独立 UA、请求头、代理）或直接粘贴内容；自动刷新、失败保留缓存。
+- **多上游管理**：远程 URL（支持备用地址、独立 UA、请求头、代理）、直接粘贴内容，或**客户端 API 登录**（自动登录、刷新 token、取配置与用量）。
+- **API 登录上游**：内置 OK 云客户端预设，账号密码/refresh token 加密保存，自动处理 token 过期与刷新失败后的重新登录。
 - **内容自动识别**：Clash YAML、Base64 订阅、URI 列表、sing-box JSON、V2Ray JSON、Surge 配置。
 - **多格式输出**：Clash / Clash Meta、Clash Provider、sing-box、Base64、明文 URI、Surge。
 - **节点加工**：按名称正则包含/排除、按协议类型过滤、正则重命名、前缀、去重、名称唯一化。
@@ -124,7 +125,41 @@ bun run start     # 启动二进制，默认 :8080，服务 web/dist
 
 没有接支付网关，适合熟人分发、手动收款或内部记账。
 
-### 5. 自定义适配器
+### 5. API 登录上游（客户端协议）
+
+有些机场不提供标准订阅地址，只给客户端 API。SubHub 支持把这类接口配置成上游：
+
+1. **上游订阅 → 添加上游 → 订阅来源选择「API 登录」**。
+2. 预设选择 **OK 云（OK-Client）**，会自动填入：
+   - 登录：`/auth/login`
+   - 刷新：`/auth/refresh`
+   - 配置：`/configuration`（返回 `data.format = mihomo`，`data.content` 为 Mihomo YAML）
+   - 用量：`/me`
+3. 填写客户端登录邮箱、密码（推荐；refresh token 会被服务端轮换，可选填），点击「抓取并测试解析」。
+4. 保存后看到节点数、套餐用量与 token 状态。
+
+凭据与 token 会使用 AES-256-GCM 加密后写入 SQLite。密钥默认在数据目录的 `subhub.key`（与 `subhub.db` 同级），也可以通过 `SUBHUB_SECRET_KEY` 提供 base64 的 32 字节密钥。**备份数据库时请同时备份 `subhub.key`**；密钥丢失后需要重新填写 API 密码。
+
+API 上游的配置是声明式的 JSON（在编辑页可直接改），关键字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `login_url` / `refresh_url` / `config_url` / `me_url` | 四个接口地址 |
+| `login_body` / `refresh_body` | 请求体模板，支持 `{{email}}`、`{{password}}`、`{{refresh_token}}`、`{{client_id}}`、`{{device_name}}` |
+| `login_headers` / `refresh_headers` / `config_headers` / `me_headers` | 请求头 |
+| `content_path` | 从配置响应中提取节点文本的 JSON 路径，默认 `data.content` |
+| `format_path` | 配置响应里的格式提示，`mihomo` 会映射到 Clash |
+| `sha256_path` + `verify_content` | 校验节点文本完整性 |
+| `access_token_path` / `refresh_token_path` / `expires_in_path` | token 字段路径 |
+| `idempotency` | 登录/刷新时自动发送 `Idempotency-Key` |
+
+当前 OK 云 API 的登录/刷新响应可能是 `data` 包裹，也可能字段直接在上层；代码会先按路径取，找不到时再递归查找 `access_token` / `refresh_token`，对响应包裹变化比较宽容。
+
+当前实现从 `data.content` 中提取节点（`proxies`），分组和规则由 SubHub 按自己的模板重新生成，不会原样保留 OK 客户端配置里的数千条规则。需要完整透传原始 Mihomo 配置时，可以再增加一个「原样输出」模式。
+
+> 这是针对客户端私有 API 的兼容层。若机场升级客户端协议、换域名或改字段名，只需要在上游的 API 配置 JSON 里调整路径/地址，不需要改代码。若需要完全不同的请求流程（多步签名、动态 nonce），建议用「格式适配器」的思路再扩展。
+
+### 6. 自定义适配器
 
 当机场返回自研 JSON、嵌套 Base64、特殊文本时：
 
@@ -134,7 +169,7 @@ bun run start     # 启动二进制，默认 :8080，服务 web/dist
 4. 在上游编辑中把格式设为「自定义 JS 适配器」，并选中它。
 5. 刷新上游，节点会进入正常转换/过滤/分发链路。
 
-### 6. 设置
+### 7. 设置
 
 - **公开访问地址**：生成订阅链接用。反向代理/自定义域名时务必填写，例如 `https://sub.example.com`。
 - **默认 UA / 超时 / 全局代理**：控制所有上游抓取；上游可单独覆盖。
@@ -319,6 +354,7 @@ curl -X POST 'https://sub.example.com/api/v1/traffic/report' \
 | `SUBHUB_WEB_DIR` / `-web` | `web/dist` | 前端静态目录 |
 | `SUBHUB_ADMIN_USER` | `admin` | 首次启动创建的管理员用户名 |
 | `SUBHUB_ADMIN_PASSWORD` | `admin123` | 首次启动密码；保持默认会强制登录后修改 |
+| `SUBHUB_SECRET_KEY` | 空 | API 凭据加密密钥（base64 32 字节）；留空使用数据目录下的 `subhub.key` |
 
 ### 面板设置（写入 SQLite）
 
@@ -393,15 +429,17 @@ sqlite3 data/subhub.db ".backup 'subhub-backup.db'"
 - 上游抓取由管理员配置，理论上可以请求内网地址（SSRF）。请只给自己或可信管理员使用。
 - 订阅接口本身未做 IP/设备并发限制，需要更高强度控制时请在前面加网关限流，或结合节点侧鉴权。
 - 流量上报密钥泄露可以被用来伪造用量；按接收者隔离并定期轮换。
+- API 上游的账号密码/token 使用 AES-GCM 加密，但 `subhub.key` 与数据库放在同一目录时，同时拿到两者即可解密；请限制数据目录权限并妥善备份密钥。
 
 ## 项目结构
 
 ```
 main.go                     Go 入口、静态资源、优雅退出
 internal/api/                HTTP 路由、管理 API、订阅接口、流量上报
-internal/service/            上游刷新调度、订阅组构建
+internal/service/            上游刷新调度、订阅组构建、API 登录/token 流程
 internal/store/              SQLite schema 与数据访问
 internal/subscription/       节点模型、格式解析、转换、渲染、JS 适配器
+internal/secretbox/          API 凭据 AES-256-GCM 加密
 web/                         React + Vite 管理端
 scripts/                     dev / build / start 的 Bun 脚本
 ```
@@ -430,6 +468,8 @@ bun run build       # 完整构建
 - 没有内建的节点/中转能力，无法自动测量真实代理流量，也不能远程吊销已下发的节点配置。
 - SQLite + 单进程设计；大规模多租户请使用专门的节点计费系统。
 - 没有设备数/IP 并发限制。
+- API 登录上游目前只支持扁平的 JSON 登录/刷新请求体；需要多步签名、动态 nonce 或非扁平结构的私有 API，需要扩展现有 JSON 配置或写新的 Go/JS 适配器。
+- API 预设（OK 云）依赖对方客户端协议；若对方改域名或字段，需要更新 API 配置里的 URL/路径。
 - 上游机场的套餐余量没有展示（只管理 SubHub 自己的接收者额度）。
 
 ## License

@@ -41,6 +41,10 @@ type Upstream struct {
 	LastFormat       string            `json:"last_format"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
+
+	APIConfig  APIAuthConfig `json:"api_config,omitempty"`
+	APIStatus  APIStatus     `json:"api_status,omitempty"`
+	APISecrets string        `json:"-"`
 }
 
 // Adapter is a runtime parser written in JavaScript. It is the escape hatch

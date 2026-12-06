@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"subhub/internal/api"
+	"subhub/internal/secretbox"
 	"subhub/internal/service"
 	"subhub/internal/store"
 )
@@ -43,7 +45,11 @@ func main() {
 		}
 	}
 
-	svc := service.New(st)
+	box, err := secretbox.OpenOrCreate(filepath.Join(filepath.Dir(*dbPath), "subhub.key"))
+	if err != nil {
+		log.Fatalf("open secret key: %v", err)
+	}
+	svc := service.New(st, box)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	svc.Start(ctx)
@@ -51,6 +57,7 @@ func main() {
 	handler := api.New(st, svc, api.Config{
 		WebDir:  *webDir,
 		Version: version,
+		Box:     box,
 	})
 	srv := &http.Server{
 		Addr:              *addr,

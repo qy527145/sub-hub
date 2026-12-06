@@ -8,6 +8,7 @@ import {
   DownloadCloud,
   FileText,
   Globe,
+  KeyRound,
   ListChecks,
   Pencil,
   Plus,
@@ -18,7 +19,14 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { Adapter, ProxyNode, TestUpstreamResult, Upstream } from "../lib/types";
+import type {
+  Adapter,
+  APIAuthConfig,
+  APIStatus,
+  ProxyNode,
+  TestUpstreamResult,
+  Upstream,
+} from "../lib/types";
 import {
   Badge,
   CopyButton,
@@ -34,15 +42,49 @@ import {
 import {
   formatBytes,
   formatLabel,
+  formatQuota,
   relativeTime,
   truncateMiddle,
 } from "../lib/format";
 import { useToast } from "../context/ToastContext";
 
+const OK_API_CONFIG: APIAuthConfig = {
+  preset: "okyun",
+  login_url: "https://live.xn--fiqs8s96v5tnx40a.net/ur/ok/auth/login",
+  refresh_url: "https://live.xn--fiqs8s96v5tnx40a.net/ur/ok/auth/refresh",
+  config_url: "https://live.xn--fiqs8s96v5tnx40a.net/ur/ok/configuration",
+  me_url: "https://live.xn--fiqs8s96v5tnx40a.net/ur/ok/me",
+  login_body: {
+    email: "{{email}}",
+    password: "{{password}}",
+    client_id: "{{client_id}}",
+    device_name: "{{device_name}}",
+  },
+  refresh_body: { refresh_token: "{{refresh_token}}" },
+  login_headers: { "User-Agent": "OK-Client", Accept: "application/json" },
+  refresh_headers: { "User-Agent": "OK-Client", Accept: "application/json" },
+  config_headers: { "User-Agent": "OK-Client", Accept: "application/json", app: "1.2.7" },
+  me_headers: { "User-Agent": "OK-Client", Accept: "application/json", app: "1.2.7" },
+  content_path: "data.content",
+  format_path: "data.format",
+  sha256_path: "data.sha256",
+  access_token_path: "data.access_token",
+  refresh_token_path: "data.refresh_token",
+  expires_in_path: "data.expires_in",
+  refresh_expires_at_path: "data.refresh_expires_at",
+  token_type_path: "data.token_type",
+  client_id: "okyun-windows",
+  device_name: "Windows",
+  idempotency: true,
+  verify_content: true,
+};
+
+const OK_API_CONFIG_TEXT = JSON.stringify(OK_API_CONFIG, null, 2);
+
 interface FormState {
   id?: number;
   name: string;
-  source: "url" | "content";
+  source: "url" | "content" | "api";
   url: string;
   fallbackText: string;
   content: string;
@@ -56,6 +98,12 @@ interface FormState {
   refreshMinutes: number;
   notes: string;
   sortOrder: number;
+  apiPreset: string;
+  apiConfigText: string;
+  apiEmail: string;
+  apiPassword: string;
+  apiRefreshToken: string;
+  apiStatus?: APIStatus | null;
 }
 
 const emptyForm: FormState = {
@@ -74,6 +122,12 @@ const emptyForm: FormState = {
   refreshMinutes: 60,
   notes: "",
   sortOrder: 0,
+  apiPreset: "okyun",
+  apiConfigText: OK_API_CONFIG_TEXT,
+  apiEmail: "",
+  apiPassword: "",
+  apiRefreshToken: "",
+  apiStatus: null,
 };
 
 function formFromUpstream(u: Upstream): FormState {
@@ -96,6 +150,12 @@ function formFromUpstream(u: Upstream): FormState {
     refreshMinutes: Math.max(0, Math.round((u.refresh_interval || 0) / 60)),
     notes: u.notes || "",
     sortOrder: u.sort_order || 0,
+    apiPreset: u.api_config?.preset || "custom",
+    apiConfigText: JSON.stringify(u.api_config || OK_API_CONFIG, null, 2),
+    apiEmail: "",
+    apiPassword: "",
+    apiRefreshToken: "",
+    apiStatus: u.api_status || null,
   };
 }
 
@@ -113,6 +173,10 @@ function parseHeaders(text: string): Record<string, string> {
 }
 
 function payloadFromForm(form: FormState) {
+  let apiConfig: APIAuthConfig | null = null;
+  if (form.source === "api") {
+    apiConfig = JSON.parse(form.apiConfigText) as APIAuthConfig;
+  }
   return {
     name: form.name.trim(),
     source: form.source,
@@ -132,6 +196,13 @@ function payloadFromForm(form: FormState) {
     refresh_interval: Math.max(0, Math.round(form.refreshMinutes)) * 60,
     sort_order: form.sortOrder,
     notes: form.notes,
+    api_config: apiConfig,
+    api_credentials: {
+      email: form.apiEmail.trim(),
+      password: form.apiPassword,
+      refresh_token: form.apiRefreshToken.trim(),
+    },
+    upstream_id: form.id ?? 0,
   };
 }
 
@@ -206,6 +277,20 @@ export function UpstreamsPage() {
       toast.error("请粘贴订阅内容");
       return;
     }
+    if (form.source === "api") {
+      try {
+        JSON.parse(form.apiConfigText);
+      } catch {
+        toast.error("API 配置 JSON 格式不正确");
+        return;
+      }
+      const hasSaved =
+        Boolean(form.apiStatus?.has_password) || Boolean(form.apiStatus?.has_refresh_token);
+      if (!(form.apiEmail && form.apiPassword) && !form.apiRefreshToken && !hasSaved) {
+        toast.error("请填写登录邮箱/密码，或提供 refresh token");
+        return;
+      }
+    }
     if (form.format === "custom" && !form.adapterId) {
       toast.error("自定义格式需要选择适配器");
       return;
@@ -213,12 +298,15 @@ export function UpstreamsPage() {
     setSaving(true);
     try {
       const payload = payloadFromForm(form);
+      let saved: Upstream;
       if (form.id) {
-        await api.put(`/upstreams/${form.id}`, payload);
-        toast.success("上游已更新，正在后台刷新");
+        saved = await api.put<Upstream>(`/upstreams/${form.id}`, payload);
+        if (saved.last_error) toast.error(`已保存，但刷新失败：${saved.last_error}`);
+        else toast.success("上游已更新");
       } else {
-        await api.post("/upstreams", payload);
-        toast.success("上游已创建，正在后台刷新");
+        saved = await api.post<Upstream>("/upstreams", payload);
+        if (saved.last_error) toast.error(`已创建，但首次抓取失败：${saved.last_error}`);
+        else toast.success("上游已创建并完成首次抓取");
       }
       setFormOpen(false);
       await load();
@@ -236,6 +324,15 @@ export function UpstreamsPage() {
     setTesting(true);
     setTestError("");
     setTestResult(null);
+    if (form.source === "api") {
+      try {
+        JSON.parse(form.apiConfigText);
+      } catch {
+        setTestError("API 配置 JSON 格式不正确");
+        setTesting(false);
+        return;
+      }
+    }
     try {
       const result = await api.post<TestUpstreamResult>("/upstreams/test", payloadFromForm(form));
       setTestResult(result);
@@ -416,6 +513,11 @@ export function UpstreamsPage() {
                           <>
                             <FileText size={12} /> 手动内容
                           </>
+                        ) : u.source === "api" ? (
+                          <>
+                            <KeyRound size={12} /> API 登录
+                            {u.api_status?.email_masked ? ` · ${u.api_status.email_masked}` : ""}
+                          </>
                         ) : (
                           <>
                             <Globe size={12} /> {truncateMiddle(u.url, 34, 12)}
@@ -428,6 +530,7 @@ export function UpstreamsPage() {
                     <Badge tone={u.format === "custom" ? "purple" : "blue"}>
                       {u.format === "custom" ? "自定义" : formatLabel(u.format)}
                     </Badge>
+                    {u.source === "api" ? <Badge tone="purple">API</Badge> : null}
                     {!u.enabled ? <Badge tone="gray">停用</Badge> : null}
                   </div>
                 </div>
@@ -450,6 +553,30 @@ export function UpstreamsPage() {
                     <strong>{relativeTime(u.last_fetched_at)}</strong>
                   </div>
                 </div>
+
+                {u.source === "api" && u.api_status ? (
+                  <div className="api-status-strip">
+                    <KeyRound size={13} />
+                    <span>
+                      {u.api_status.quota
+                        ? `${u.api_status.quota.plan || "套餐"}${
+                            u.api_status.quota.remaining_bytes != null
+                              ? ` · 剩余 ${formatQuota(u.api_status.quota.remaining_bytes)}${
+                                  u.api_status.quota.quota_bytes
+                                    ? ` / ${formatQuota(u.api_status.quota.quota_bytes)}`
+                                    : ""
+                                }`
+                              : ""
+                          }`
+                        : u.api_status.has_password
+                          ? "已保存账号密码"
+                          : "已保存 refresh token"}
+                    </span>
+                    {u.api_status.token_expires_at ? (
+                      <em>token {relativeTime(u.api_status.token_expires_at)}</em>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {u.last_error ? (
                   <div className="upstream-error">
@@ -558,10 +685,99 @@ export function UpstreamsPage() {
               >
                 <FileText size={14} /> 手动内容
               </button>
+              <button
+                type="button"
+                className={form.source === "api" ? "is-active" : ""}
+                onClick={() => {
+                  set("source", "api");
+                  if (!form.apiConfigText.trim()) set("apiConfigText", OK_API_CONFIG_TEXT);
+                }}
+              >
+                <KeyRound size={14} /> API 登录
+              </button>
             </div>
           </div>
 
-          {form.source === "url" ? (
+          {form.source === "api" ? (
+            <>
+              <div className="api-status-strip field-wide">
+                <KeyRound size={14} />
+                <span>
+                  {form.apiStatus?.email_masked
+                    ? `已保存：${form.apiStatus.email_masked}`
+                    : "首次添加请输入客户端账号（凭据会加密保存）"}
+                </span>
+                {form.apiStatus?.quota ? (
+                  <em>
+                    {form.apiStatus.quota.plan || "套餐"}
+                    {form.apiStatus.quota.remaining_bytes != null
+                      ? ` · 剩余 ${formatQuota(form.apiStatus.quota.remaining_bytes)}`
+                      : ""}
+                  </em>
+                ) : null}
+              </div>
+              <Field label="API 预设" hint="OK 云会填入登录/刷新/配置/用量地址与请求头。">
+                <select
+                  className="input"
+                  value={form.apiPreset}
+                  onChange={(e) => {
+                    const preset = e.target.value;
+                    set("apiPreset", preset);
+                    if (preset === "okyun") {
+                      set("apiConfigText", OK_API_CONFIG_TEXT);
+                    } else {
+                      try {
+                        const parsed = JSON.parse(form.apiConfigText) as APIAuthConfig;
+                        set("apiConfigText", JSON.stringify({ ...parsed, preset: "custom" }, null, 2));
+                      } catch {
+                        // Keep the text as-is; the user can fix the JSON manually.
+                      }
+                    }
+                  }}
+                >
+                  <option value="okyun">OK 云（OK-Client）</option>
+                  <option value="custom">自定义 API</option>
+                </select>
+              </Field>
+              <Field label="登录邮箱">
+                <input
+                  className="input"
+                  value={form.apiEmail}
+                  placeholder={form.apiStatus?.email_masked || "user@example.com"}
+                  onChange={(e) => set("apiEmail", e.target.value)}
+                />
+              </Field>
+              <Field label="登录密码" hint="留空保留已保存密码。">
+                <input
+                  className="input"
+                  type="password"
+                  value={form.apiPassword}
+                  placeholder={form.apiStatus?.has_password ? "已保存，留空不修改" : "密码"}
+                  onChange={(e) => set("apiPassword", e.target.value)}
+                />
+              </Field>
+              <Field label="Refresh token" hint="可选，会被轮换。建议用邮箱/密码；单独用 token 时请勿在未保存状态下测试。">
+                <input
+                  className="input mono"
+                  value={form.apiRefreshToken}
+                  placeholder={form.apiStatus?.has_refresh_token ? "已保存，留空不修改" : "pr_..."}
+                  onChange={(e) => set("apiRefreshToken", e.target.value)}
+                />
+              </Field>
+              <Field
+                label="API 配置 JSON"
+                wide
+                hint="自动登录、刷新、取节点与用量的声明式配置。OK 预设已填好，一般不需要改。"
+              >
+                <textarea
+                  className="input textarea mono"
+                  rows={12}
+                  value={form.apiConfigText}
+                  onChange={(e) => set("apiConfigText", e.target.value)}
+                />
+              </Field>
+            </>
+          ) : form.source === "url" ? (
             <>
               <Field label="订阅地址" required wide hint="支持 http(s)，可以带机场要求的查询参数。">
                 <input
@@ -626,14 +842,16 @@ export function UpstreamsPage() {
             </select>
           </Field>
 
-          <Field label="自定义 User-Agent" hint="留空使用全局默认 UA；有些机场按 UA 返回不同格式。">
-            <input
-              className="input mono"
-              value={form.userAgent}
-              placeholder="clash-verge/v2.0.0"
-              onChange={(e) => set("userAgent", e.target.value)}
-            />
-          </Field>
+          {form.source !== "api" ? (
+            <Field label="自定义 User-Agent" hint="留空使用全局默认 UA；有些机场按 UA 返回不同格式。">
+              <input
+                className="input mono"
+                value={form.userAgent}
+                placeholder="clash-verge/v2.0.0"
+                onChange={(e) => set("userAgent", e.target.value)}
+              />
+            </Field>
+          ) : null}
           <Field label="抓取代理" hint="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080。">
             <input
               className="input mono"
@@ -643,15 +861,17 @@ export function UpstreamsPage() {
             />
           </Field>
 
-          <Field label="请求头" hint="每行 Key: Value，可覆盖 UA。" wide>
-            <textarea
-              className="input textarea mono"
-              rows={3}
-              value={form.headersText}
-              placeholder="Authorization: Bearer ..."
-              onChange={(e) => set("headersText", e.target.value)}
-            />
-          </Field>
+          {form.source !== "api" ? (
+            <Field label="请求头" hint="每行 Key: Value，可覆盖 UA。" wide>
+              <textarea
+                className="input textarea mono"
+                rows={3}
+                value={form.headersText}
+                placeholder="Authorization: Bearer ..."
+                onChange={(e) => set("headersText", e.target.value)}
+              />
+            </Field>
+          ) : null}
 
           <Field label="备注" wide>
             <input

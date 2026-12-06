@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strings"
 	"time"
@@ -163,5 +164,9 @@ func NewHTTPClient(timeout time.Duration, proxyURL string, insecure bool) (*http
 	if insecure {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	return &http.Client{Timeout: timeout, Transport: transport}, nil
+	client := &http.Client{Timeout: timeout, Transport: transport}
+	if jar, err := cookiejar.New(nil); err == nil {
+		client.Jar = jar
+	}
+	return client, nil
 }
