@@ -28,6 +28,7 @@ import {
   Modal,
   PageHeader,
   ProgressBar,
+  QrCodeButton,
   Tabs,
   Toggle,
   UsageChart,
@@ -726,6 +727,12 @@ export function RecipientsPage() {
             <div className="copy-row">
               <span className="copy-label">订阅链接</span>
               <code>{detail.sub_url}</code>
+              <QrCodeButton
+                value={detail.sub_url}
+                name={detail.name}
+                label="显示订阅二维码"
+                subtitle={`${detail.name} 的专属订阅链接`}
+              />
               <CopyButton value={detail.sub_url} compact label="复制" />
             </div>
             <div className="copy-row">

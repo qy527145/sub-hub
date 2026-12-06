@@ -24,6 +24,7 @@ import {
   LoadingBlock,
   Modal,
   PageHeader,
+  QrCodeButton,
   Tabs,
   Toggle,
   useConfirm,
@@ -358,6 +359,14 @@ export function ProfilesPage() {
                 <div className="sub-link-box">
                   <span className="mono">{truncateMiddle(p.sub_url || "", 32, 10)}</span>
                   <CopyButton value={p.sub_url || ""} compact label="复制个人订阅" />
+                  {p.sub_url ? (
+                    <QrCodeButton
+                      value={p.sub_url}
+                      name={p.name}
+                      label="显示订阅二维码"
+                      subtitle={`${p.name} · ${p.node_count} 个源节点`}
+                    />
+                  ) : null}
                   <a
                     className="icon-btn"
                     href={`${p.sub_url}?view=info`}

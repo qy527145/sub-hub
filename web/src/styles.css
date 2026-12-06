@@ -2289,6 +2289,52 @@ select.input {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.qr-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.qr-frame {
+  padding: 14px;
+  border-radius: 14px;
+  background: #fff;
+  line-height: 0;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+.qr-hint {
+  max-width: 320px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.qr-import {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.qr-import-title {
+  color: #64748b;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.qr-import-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.qr-import-grid .btn {
+  justify-content: center;
+  padding-left: 8px;
+  padding-right: 8px;
+  white-space: nowrap;
+}
+.qr-link-row {
+  width: 100%;
+}
 .profile-actions {
   display: flex;
   align-items: center;

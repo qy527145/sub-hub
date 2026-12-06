@@ -8,7 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, Loader2, X } from "lucide-react";
+import { Check, Copy, Loader2, QrCode, X } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import type { DailyUsage } from "../lib/types";
 import { formatBytes, relativeDay } from "../lib/format";
 
@@ -130,6 +131,117 @@ export function CopyButton({
       {copied ? <Check size={15} /> : <Copy size={15} />}
       {compact ? null : <span>{copied ? "已复制" : label}</span>}
     </button>
+  );
+}
+
+/* ---------------------------------------------------------------- QrCode */
+
+function utf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function clientImportLinks(url: string, name: string) {
+  const encoded = encodeURIComponent(url);
+  const remark = encodeURIComponent(name);
+  return [
+    { label: "Clash", hint: "Clash Verge / Clash Meta", href: `clash://install-config?url=${encoded}` },
+    { label: "Stash", hint: "Stash", href: `stash://install-config?url=${encoded}` },
+    {
+      label: "Shadowrocket",
+      hint: "小火箭",
+      href: `shadowrocket://add/sub://${utf8Base64(url)}?remark=${remark}`,
+    },
+    {
+      label: "sing-box",
+      hint: "SFI / SFA",
+      href: `sing-box://import-remote-profile?url=${encoded}#${remark}`,
+    },
+    { label: "Surge", hint: "Surge", href: `surge:///install-config?url=${encoded}` },
+  ];
+}
+
+export function QrCodeButton({
+  value,
+  name = "SubHub 订阅",
+  label = "二维码",
+  title = "扫码添加订阅",
+  subtitle,
+  compact = true,
+  className = "",
+}: {
+  value: string;
+  name?: string;
+  label?: string;
+  title?: string;
+  subtitle?: ReactNode;
+  compact?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className={`btn btn-ghost ${compact ? "btn-icon" : ""} ${className}`}
+        title={label}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(true);
+        }}
+      >
+        <QrCode size={15} />
+        {compact ? null : <span>{label}</span>}
+      </button>
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title={title}
+        subtitle={subtitle}
+        width="sm"
+        footer={
+          <>
+            <div className="spacer" />
+            <button className="btn btn-ghost" onClick={() => setOpen(false)}>
+              关闭
+            </button>
+          </>
+        }
+      >
+        <div className="qr-panel">
+          <div className="qr-frame">
+            <QRCodeSVG
+              value={value}
+              size={224}
+              level="M"
+              marginSize={2}
+              bgColor="#ffffff"
+              fgColor="#0b1424"
+            />
+          </div>
+          <p className="qr-hint">
+            用 Clash Verge / sing-box / v2rayN / Shadowrocket 等客户端扫描二维码即可添加订阅。
+          </p>
+          <div className="qr-import">
+            <span className="qr-import-title">手机快捷导入</span>
+            <div className="qr-import-grid">
+              {clientImportLinks(value, name).map((item) => (
+                <a className="btn btn-sm btn-ghost" href={item.href} key={item.label} title={item.hint}>
+                  {item.label}
+                </a>
+              ))}
+            </div>
+          </div>
+          <div className="copy-row qr-link-row">
+            <span className="copy-label">订阅链接</span>
+            <code>{value}</code>
+            <CopyButton value={value} compact label="复制订阅链接" />
+          </div>
+        </div>
+      </Modal>
+    </>
   );
 }
 
