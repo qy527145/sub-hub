@@ -38,7 +38,19 @@ bun install
 bun run dev
 ```
 
-打开 <http://localhost:5173>。Vite 会把 `/api` 和 `/sub` 代理到 `127.0.0.1:8080`，Go 文件变更会自动重启 API。
+打开 <http://localhost:5173>。Vite 会把 `/api`、`/sub`、`/sub-qr` 代理到 API，Go 文件变更会自动重启 API。
+
+端口、数据库路径等本地配置集中在根目录的 **`subhub.config.json`**，改这一处即可：
+
+```json
+{
+  "addr": "127.0.0.1:8080",   // API 监听地址（改端口就改这里）
+  "webPort": 5173,            // Vite 开发服务器端口
+  "db": "data/subhub.db"      // SQLite 路径
+}
+```
+
+`bun run dev` 和 `bun run start` 都会读取它；临时覆盖用环境变量 `SUBHUB_ADDR` / `SUBHUB_DB` / `SUBHUB_WEB_PORT`，命令行 `-addr` / `-db` 优先级最高。
 
 首次启动会创建管理员：
 
@@ -56,7 +68,7 @@ SUBHUB_ADMIN_USER=you SUBHUB_ADMIN_PASSWORD='a-long-password' bun run dev
 
 ```bash
 bun run build     # 构建 web/dist 并编译 bin/sub-hub(.exe)，前端 embed 进二进制
-bun run start     # 启动二进制，默认 :8080，直接服务内置前端
+bun run start     # 启动二进制，地址/DB 取自 subhub.config.json，直接服务内置前端
 ```
 
 也可以直接指定参数：
@@ -349,12 +361,13 @@ curl -X POST 'https://sub.example.com/api/v1/traffic/report' \
 
 ## 配置
 
-### 环境变量 / 参数
+本地开发用 `subhub.config.json` 集中配置（`addr` / `webPort` / `db`），`bun run dev`、`bun run start` 都会读取。下面的环境变量和命令行参数可在其上覆盖：
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SUBHUB_ADDR` / `-addr` | `0.0.0.0:8080` | 监听地址 |
-| `SUBHUB_DB` / `-db` | `data/subhub.db` | SQLite 路径 |
+| `SUBHUB_ADDR` / `-addr` | `subhub.config.json` 的 `addr`（缺省 `0.0.0.0:8080`） | 监听地址 |
+| `SUBHUB_DB` / `-db` | `subhub.config.json` 的 `db`（缺省 `data/subhub.db`） | SQLite 路径 |
+| `SUBHUB_WEB_PORT` | `subhub.config.json` 的 `webPort` | 仅开发模式：Vite 端口 |
 | `SUBHUB_WEB_DIR` / `-web` | 空（使用内置前端） | 覆盖为磁盘上的前端目录 |
 | `SUBHUB_ADMIN_USER` | `admin` | 首次启动创建的管理员用户名 |
 | `SUBHUB_ADMIN_PASSWORD` | `admin123` | 首次启动密码；保持默认会强制登录后修改 |
