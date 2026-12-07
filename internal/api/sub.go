@@ -317,6 +317,16 @@ h1{font-size:26px;margin:18px 0 6px}
 .links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
 .links a{color:#c7d2fe;text-decoration:none;background:#6366f11a;border:1px solid #6366f133;padding:8px 12px;border-radius:10px;font-size:13px}
 .links a:hover{background:#6366f133}
+.qr{margin-top:24px;display:grid;justify-items:center;gap:12px}
+.qr-frame{background:#fff;padding:12px;border-radius:16px;line-height:0;box-shadow:0 16px 40px #0006}
+.qr-frame img{width:220px;height:220px;display:block}
+.qr-hint{text-align:center;color:#94a3b8;font-size:13px;line-height:1.6;margin:0;max-width:420px}
+.import{width:100%;margin-top:6px}
+.import .k{font-size:12px;color:#94a3b8;margin-bottom:8px;text-align:center}
+.import-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.import-grid a{text-align:center;color:#e0e7ff;text-decoration:none;background:#ffffff0a;border:1px solid #ffffff1a;padding:10px 8px;border-radius:11px;font-size:13px;font-weight:600}
+.import-grid a:hover{background:#6366f133;border-color:#6366f166}
+@media(max-width:520px){.import-grid{grid-template-columns:repeat(2,1fr)}}
 .note{margin-top:22px;padding-top:18px;border-top:1px solid #ffffff0d;font-size:12px;color:#64748b;line-height:1.7}
 code{background:#ffffff10;padding:2px 6px;border-radius:6px;color:#bae6fd}
 </style></head><body><div class="card">`)
@@ -359,6 +369,7 @@ code{background:#ffffff10;padding:2px 6px;border-radius:6px;color:#bae6fd}
 <div class="stat"><div class="k">使用方式</div><div class="v">管理端个人订阅</div></div></div>`)
 	}
 	if reason == "" {
+		s.renderSubQRBlock(&b, r, profile, rec)
 		b.WriteString(`<div class="links">`)
 		for _, l := range []struct{ label, target string }{
 			{"Clash / Clash Meta", "clash"},
@@ -374,6 +385,27 @@ code{background:#ffffff10;padding:2px 6px;border-radius:6px;color:#bae6fd}
 	b.WriteString(`<div class="note">订阅内容与密钥请勿公开分享。流量与到期信息由提供服务的一方通过上报接口计量。</div>`)
 	b.WriteString(`</div></body></html>`)
 	_, _ = io.WriteString(w, b.String())
+}
+
+// renderSubQRBlock draws the QR preview and per-client quick-import buttons on
+// the browser info page. The QR image is served by handleSubQR from the same
+// subscription URL the buttons encode.
+func (s *Server) renderSubQRBlock(b *strings.Builder, r *http.Request, profile *store.Profile, rec *store.Recipient) {
+	link := s.subURL(r, tokenFor(profile, rec))
+	qrSrc := s.qrURL(r, tokenFor(profile, rec))
+	remark := "SubHub 订阅"
+	if profile != nil && strings.TrimSpace(profile.Name) != "" {
+		remark = profile.Name
+	}
+	b.WriteString(`<div class="qr"><div class="qr-frame"><img src="` + html.EscapeString(qrSrc) +
+		`" alt="订阅二维码" width="220" height="220"></div>` +
+		`<p class="qr-hint">用 Clash Verge / sing-box / v2rayN / Shadowrocket 等客户端扫描二维码即可添加订阅。</p>`)
+	b.WriteString(`<div class="import"><div class="k">手机快捷导入</div><div class="import-grid">`)
+	for _, item := range clientImportSchemes(link, remark) {
+		b.WriteString(`<a href="` + html.EscapeString(item.Href) + `" title="` + html.EscapeString(item.Hint) + `">` +
+			html.EscapeString(item.Label) + `</a>`)
+	}
+	b.WriteString(`</div></div></div>`)
 }
 
 func (s *Server) subHelpResponse(w http.ResponseWriter, r *http.Request, status int, message string) {
