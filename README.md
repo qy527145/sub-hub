@@ -383,6 +383,7 @@ curl -X POST 'https://sub.example.com/api/v1/traffic/report' \
 | `upstream_timeout` | 抓取超时秒数 |
 | `http_proxy` | 全局抓取代理 `http(s)://` / `socks5://` |
 | `auto_refresh` | 是否后台自动刷新 |
+| `refresh_on_subscribe` | 客户端每次拉取订阅时是否先回源刷新上游（默认 `1`；设为 `0` 只用缓存） |
 | `refresh_interval` | 新建上游的默认刷新间隔（秒） |
 | `sub_update_interval` | 客户端更新间隔（小时） |
 | `currency` | 默认币种 |

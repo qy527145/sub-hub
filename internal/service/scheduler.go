@@ -5,6 +5,8 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"subhub/internal/store"
 )
 
 // Start launches the background scheduler: due upstream refreshes and periodic
@@ -77,6 +79,64 @@ func (s *Service) RefreshAll(ctx context.Context) map[int64]string {
 			case <-ctx.Done():
 				return
 			}
+			if _, err := s.RefreshUpstream(ctx, id); err != nil {
+				mu.Lock()
+				errs[id] = err.Error()
+				mu.Unlock()
+			}
+		}(u.ID)
+	}
+	wg.Wait()
+	return errs
+}
+
+// RefreshUpstreamsForProfile pulls every enabled URL/API upstream the profile
+// uses straight from its source, so a client-triggered subscription update
+// reflects the provider's current node list instead of the last cached copy.
+// Fetches run concurrently. A failing upstream does not fail the build: its
+// error is returned for the caller to surface as a warning while the previous
+// cache keeps serving. nil means everything came back fine.
+func (s *Service) RefreshUpstreamsForProfile(ctx context.Context, p *store.Profile) map[int64]string {
+	ups, err := s.store.ListUpstreams()
+	if err != nil {
+		return map[int64]string{-1: err.Error()}
+	}
+	if len(p.UpstreamIDs) > 0 {
+		wanted := make(map[int64]bool, len(p.UpstreamIDs))
+		for _, id := range p.UpstreamIDs {
+			wanted[id] = true
+		}
+		filtered := ups[:0]
+		for _, u := range ups {
+			if wanted[u.ID] {
+				filtered = append(filtered, u)
+			}
+		}
+		ups = filtered
+	}
+	errs := map[int64]string{}
+	var mu sync.Mutex
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for _, u := range ups {
+		if !u.Enabled || u.Source == "content" {
+			continue
+		}
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				mu.Lock()
+				errs[id] = "刷新超时，使用缓存"
+				mu.Unlock()
+				return
+			}
+			// RefreshUpstream waits on the per-upstream lock, so concurrent
+			// subscription requests or the auto-refresh job never double-fetch;
+			// whoever gets there second reuses the fresh result.
 			if _, err := s.RefreshUpstream(ctx, id); err != nil {
 				mu.Lock()
 				errs[id] = err.Error()
