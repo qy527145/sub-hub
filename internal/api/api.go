@@ -68,6 +68,7 @@ func (s *Server) Handler() http.Handler {
 	root.HandleFunc("GET /sub/", s.handleSub)
 	root.HandleFunc("GET /sub/{token}", s.handleSub)
 	root.HandleFunc("GET /sub/{token}/{name...}", s.handleSub)
+	root.HandleFunc("GET /sub-qr/{token}", s.handleSubQR)
 
 	api := http.NewServeMux()
 	api.HandleFunc("POST /api/auth/logout", s.handleLogout)

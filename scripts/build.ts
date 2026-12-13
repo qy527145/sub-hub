@@ -52,4 +52,4 @@ if (go.exitCode !== 0) {
 }
 
 console.log(`\x1b[32m[build]\x1b[0m done → ${out}`);
-console.log(`\x1b[90mrun: bun run start  (serves web/dist on :8080)\x1b[0m`);
+console.log(`\x1b[90mrun: bun run start  (address and db from subhub.config.json)\x1b[0m`);

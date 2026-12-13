@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 	if status != http.StatusOK {
 		s.logAccess(rec, profile, r, "blocked", status, 0)
 		if wantsInfoPage(r) {
-			s.renderSubStatus(w, r, profile, rec, status, reason, 0)
+			s.renderSubStatus(w, r, profile, rec, status, reason, 0, "")
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -100,12 +101,18 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
+	// The browser page gets the concise preview note; a client update in
+	// between pulls everything it depends on fresh before rendering.
+	fetchNote := s.refreshUpstreamsForBuild(ctx, profile)
+	if page := wantsInfoPage(r); page && fetchNote != "" {
+		fetchNote = "页面预览已改用最近一次缓存的节点。 " + fetchNote
+	}
 	target := subscription.ResolveTarget(profile.Target, requestedTarget, ua)
 	result, err := s.svc.BuildProfile(ctx, profile, target, ua)
 	if err != nil {
 		s.logAccess(rec, profile, r, target, http.StatusBadGateway, 0)
 		if wantsInfoPage(r) {
-			s.renderSubStatus(w, r, profile, rec, http.StatusBadGateway, "订阅生成失败: "+err.Error(), 0)
+			s.renderSubStatus(w, r, profile, rec, http.StatusBadGateway, "订阅生成失败: "+err.Error(), 0, fetchNote)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -122,7 +129,7 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 			s.store.RecordOwnerAccess(profile.ID)
 		}
 		s.logAccess(rec, profile, r, result.Target, http.StatusOK, 0)
-		s.renderSubStatus(w, r, profile, rec, http.StatusOK, "", result.NodeCount)
+		s.renderSubStatus(w, r, profile, rec, http.StatusOK, "", result.NodeCount, fetchNote)
 		return
 	}
 
@@ -145,6 +152,40 @@ func (s *Server) serveProfileSub(w http.ResponseWriter, r *http.Request, profile
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(result.Content)
+}
+
+// refreshUpstreamsForBuild repulls every upstream the client-facing subscription
+// depends on before rendering, so a manual "update subscription" in the client
+// always sees the provider's latest nodes. Failures fall back to the cached
+// copy and are surfaced on the info page rather than blocking delivery.
+func (s *Server) refreshUpstreamsForBuild(ctx context.Context, profile *store.Profile) string {
+	if s.svc == nil || s.store.GetSetting("refresh_on_subscribe", "1") != "1" {
+		return ""
+	}
+	errs := s.svc.RefreshUpstreamsForProfile(ctx, profile)
+	if len(errs) == 0 {
+		return ""
+	}
+	names := map[int64]string{}
+	if ups, err := s.store.ListUpstreams(); err == nil {
+		for _, u := range ups {
+			names[u.ID] = u.Name
+		}
+	}
+	ids := make([]int64, 0, len(errs))
+	for id := range errs {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	var parts []string
+	for _, id := range ids {
+		name := names[id]
+		if name == "" {
+			name = fmt.Sprintf("#%d", id)
+		}
+		parts = append(parts, name+": "+errs[id])
+	}
+	return "上游拉取失败，已使用缓存节点 — " + strings.Join(parts, "；")
 }
 
 func (s *Server) setSubscriptionHeaders(w http.ResponseWriter, r *http.Request, profile *store.Profile, rec *store.Recipient) {
@@ -283,7 +324,7 @@ func (s *Server) logAccess(rec *store.Recipient, profile *store.Profile, r *http
 	_ = s.store.AddAccessLog(logEntry)
 }
 
-func (s *Server) renderSubStatus(w http.ResponseWriter, r *http.Request, profile *store.Profile, rec *store.Recipient, status int, reason string, nodeCount int) {
+func (s *Server) renderSubStatus(w http.ResponseWriter, r *http.Request, profile *store.Profile, rec *store.Recipient, status int, reason string, nodeCount int, fetchNote string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -317,6 +358,17 @@ h1{font-size:26px;margin:18px 0 6px}
 .links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
 .links a{color:#c7d2fe;text-decoration:none;background:#6366f11a;border:1px solid #6366f133;padding:8px 12px;border-radius:10px;font-size:13px}
 .links a:hover{background:#6366f133}
+.qr{margin-top:24px;display:grid;justify-items:center;gap:12px}
+.qr-frame{background:#fff;padding:12px;border-radius:16px;line-height:0;box-shadow:0 16px 40px #0006}
+.qr-frame img{width:220px;height:220px;display:block}
+.qr-hint{text-align:center;color:#94a3b8;font-size:13px;line-height:1.6;margin:0;max-width:420px}
+.import{width:100%;margin-top:6px}
+.import .k{font-size:12px;color:#94a3b8;margin-bottom:8px;text-align:center}
+.import-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.import-grid a{text-align:center;color:#e0e7ff;text-decoration:none;background:#ffffff0a;border:1px solid #ffffff1a;padding:10px 8px;border-radius:11px;font-size:13px;font-weight:600}
+.import-grid a:hover{background:#6366f133;border-color:#6366f166}
+@media(max-width:520px){.import-grid{grid-template-columns:repeat(2,1fr)}}
+.hint{margin:16px 0 0;padding:10px 12px;border-radius:10px;background:#f59e0b14;border:1px solid #f59e0b33;color:#fcd34d;font-size:12px;line-height:1.6;text-align:center}
 .note{margin-top:22px;padding-top:18px;border-top:1px solid #ffffff0d;font-size:12px;color:#64748b;line-height:1.7}
 code{background:#ffffff10;padding:2px 6px;border-radius:6px;color:#bae6fd}
 </style></head><body><div class="card">`)
@@ -359,6 +411,7 @@ code{background:#ffffff10;padding:2px 6px;border-radius:6px;color:#bae6fd}
 <div class="stat"><div class="k">使用方式</div><div class="v">管理端个人订阅</div></div></div>`)
 	}
 	if reason == "" {
+		s.renderSubQRBlock(&b, r, profile, rec)
 		b.WriteString(`<div class="links">`)
 		for _, l := range []struct{ label, target string }{
 			{"Clash / Clash Meta", "clash"},
@@ -371,9 +424,33 @@ code{background:#ffffff10;padding:2px 6px;border-radius:6px;color:#bae6fd}
 		}
 		b.WriteString(`</div>`)
 	}
+	if fetchNote != "" {
+		b.WriteString(`<p class="hint">` + html.EscapeString(fetchNote) + `</p>`)
+	}
 	b.WriteString(`<div class="note">订阅内容与密钥请勿公开分享。流量与到期信息由提供服务的一方通过上报接口计量。</div>`)
 	b.WriteString(`</div></body></html>`)
 	_, _ = io.WriteString(w, b.String())
+}
+
+// renderSubQRBlock draws the QR preview and per-client quick-import buttons on
+// the browser info page. The QR image is served by handleSubQR from the same
+// subscription URL the buttons encode.
+func (s *Server) renderSubQRBlock(b *strings.Builder, r *http.Request, profile *store.Profile, rec *store.Recipient) {
+	link := s.subURL(r, tokenFor(profile, rec))
+	qrSrc := s.qrURL(r, tokenFor(profile, rec))
+	remark := "SubHub 订阅"
+	if profile != nil && strings.TrimSpace(profile.Name) != "" {
+		remark = profile.Name
+	}
+	b.WriteString(`<div class="qr"><div class="qr-frame"><img src="` + html.EscapeString(qrSrc) +
+		`" alt="订阅二维码" width="220" height="220"></div>` +
+		`<p class="qr-hint">用 Clash Verge / sing-box / v2rayN / Shadowrocket 等客户端扫描二维码即可添加订阅。</p>`)
+	b.WriteString(`<div class="import"><div class="k">手机快捷导入</div><div class="import-grid">`)
+	for _, item := range clientImportSchemes(link, remark) {
+		b.WriteString(`<a href="` + html.EscapeString(item.Href) + `" title="` + html.EscapeString(item.Hint) + `">` +
+			html.EscapeString(item.Label) + `</a>`)
+	}
+	b.WriteString(`</div></div></div>`)
 }
 
 func (s *Server) subHelpResponse(w http.ResponseWriter, r *http.Request, status int, message string) {
