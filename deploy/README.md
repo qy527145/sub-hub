@@ -32,9 +32,13 @@ IPv6 默认路由同样走 WARP，会在 TLS 握手阶段被拒。
 `subhub-warp-bypass` 给 uid 999（`subhub`）和 uid 33（`www-data`，nginx
 worker）加两条策略路由：
 
-- `ip rule add uidrange <uid>-<uid> lookup main priority 32750`：IPv4 走 GCP 原生出口
-- `ip -6 rule add uidrange <uid>-<uid> unreachable priority 32750`：IPv6 直接不可达，
+- `ip rule add uidrange <uid>-<uid> lookup main priority 1000`：IPv4 走 GCP 原生出口
+- `ip -6 rule add uidrange <uid>-<uid> unreachable priority 1000`：IPv6 直接不可达，
   让 Go 回退到 IPv4
+
+优先级必须用 1000 这种小数字：`wg-quick@warp` 每次启动会把自己的规则
+自动分配到 32742–32749 附近，如果绕过规则写在 32750 就会被它抢先匹配，
+表现为又走回了 WARP、OK 云继续 TLS handshake failure。
 
 nginx 的响应流量也走原生出口，避免大文件回源 Cloudflare 时绕一圈 WARP。
 

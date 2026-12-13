@@ -6,8 +6,10 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'ip rule add uidrange 999-999 lookup main priority 32750 2>/dev/null || true; ip -6 rule add uidrange 999-999 unreachable priority 32750 2>/dev/null || true; ip rule add uidrange 33-33 lookup main priority 32750 2>/dev/null || true; ip -6 rule add uidrange 33-33 unreachable priority 32750 2>/dev/null || true'
-ExecStop=/bin/sh -c 'ip rule del uidrange 999-999 lookup main priority 32750 2>/dev/null || true; ip -6 rule del uidrange 999-999 unreachable priority 32750 2>/dev/null || true; ip rule del uidrange 33-33 lookup main priority 32750 2>/dev/null || true; ip -6 rule del uidrange 33-33 unreachable priority 32750 2>/dev/null || true'
+# Priority 1000 keeps these rules ahead of wg-quick's auto-assigned rules
+# (currently 32742-32749), which otherwise capture traffic before ours.
+ExecStart=/bin/sh -c 'ip rule add uidrange 999-999 lookup main priority 1000 2>/dev/null || true; ip -6 rule add uidrange 999-999 unreachable priority 1000 2>/dev/null || true; ip rule add uidrange 33-33 lookup main priority 1000 2>/dev/null || true; ip -6 rule add uidrange 33-33 unreachable priority 1000 2>/dev/null || true'
+ExecStop=/bin/sh -c 'for p in 1000 32750; do ip rule del uidrange 999-999 lookup main priority $$p 2>/dev/null || true; ip -6 rule del uidrange 999-999 unreachable priority $$p 2>/dev/null || true; ip rule del uidrange 33-33 lookup main priority $$p 2>/dev/null || true; ip -6 rule del uidrange 33-33 unreachable priority $$p 2>/dev/null || true; done'
 
 [Install]
 WantedBy=multi-user.target
