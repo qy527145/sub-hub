@@ -45,8 +45,30 @@ nginx 的响应流量也走原生出口，避免大文件回源 Cloudflare 时�
 安装：
 
 ```bash
-scp deploy/subhub-warp-bypass.service gcp:/etc/systemd/system/
-ssh gcp 'systemctl daemon-reload && systemctl enable --now subhub-warp-bypass.service'
+scp deploy/subhub-warp-bypass.sh gcp:/tmp/
+scp deploy/subhub-warp-bypass.service deploy/subhub-warp-bypass-check.service \
+    deploy/subhub-warp-bypass-check.timer gcp:/tmp/
+ssh gcp 'install -m755 /tmp/subhub-warp-bypass.sh /usr/local/sbin/subhub-warp-bypass &&
+  install -m644 /tmp/subhub-warp-bypass.service /tmp/subhub-warp-bypass-check.service \
+    /tmp/subhub-warp-bypass-check.timer /etc/systemd/system/ &&
+  rm -f /tmp/subhub-warp-bypass* &&
+  systemctl daemon-reload &&
+  systemctl enable --now subhub-warp-bypass.service subhub-warp-bypass-check.timer'
+```
+
+自愈机制：
+
+- 主服务 `PartOf=wg-quick@warp.service`，`wg-quick` 重启后会自动重新应用规则
+- `subhub-warp-bypass-check.timer` 每 2 分钟检查一次 uid 999 的实际路由；
+  发现又走回 `warp` 设备就立即重加规则，并写一条 syslog
+- 手动排查：
+
+```bash
+/usr/local/sbin/subhub-warp-bypass --check && echo OK
+ip route get 1.1.1.1 uid 999          # 不应出现 dev warp
+sudo -u subhub curl -4 -s https://api.ipify.org   # 应为 GCP 原生出口
+journalctl -t subhub-warp-bypass -n 20 --no-pager
+systemctl list-timers subhub-warp-bypass-check.timer
 ```
 
 OK 云 API 必须用适配器默认的 `https://live.xn--fiqs8s96v5tnx40a.net/ur/ok`。

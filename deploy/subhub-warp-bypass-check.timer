@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically verify SubHub/nginx WARP bypass rules
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=30s
+Unit=subhub-warp-bypass-check.service
+
+[Install]
+WantedBy=timers.target

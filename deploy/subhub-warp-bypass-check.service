@@ -1,0 +1,7 @@
+[Unit]
+Description=Verify SubHub/nginx WARP bypass rules
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'if ! /usr/local/sbin/subhub-warp-bypass --check; then logger -t subhub-warp-bypass "rules missing or traffic routed via warp, re-applying"; /usr/local/sbin/subhub-warp-bypass; fi'
